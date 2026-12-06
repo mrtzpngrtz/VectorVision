@@ -289,7 +289,7 @@ if (renderCanvas) {
             hoveredIndex = index;
             if (!pinnedItem) {
                 renderInspector(item, false);
-                updateDataOverlay(item);
+                if (!isShiftPressed) updateDataOverlay(item);
             }
             if (isShiftPressed && !isMarqueeDragging) {
                 highlightNeighbors(index);
@@ -1071,6 +1071,12 @@ function updateStatus(code, description = null) {
 
     if (code.startsWith('TRAINING:')) {
         statusDescDiv.textContent = 'Organizing images by visual and semantic proximity...';
+    } else if (code.startsWith('MAPPING:')) {
+        statusDescDiv.textContent = 'Assigning images to nearest semantic map coordinates...';
+    } else if (code.startsWith('NEIGHBORS:')) {
+        statusDescDiv.textContent = 'Finding nearest semantic neighbors for organic layout...';
+    } else if (code.startsWith('LAYOUT:') || code.startsWith('UMAP:')) {
+        statusDescDiv.textContent = 'Optimizing organic island positions...';
     } else if (descriptions[code]) {
         statusDescDiv.textContent = descriptions[code];
     }
@@ -1145,6 +1151,8 @@ function syncFullscreenUi(active) {
     if (hudBtn) hudBtn.classList.toggle('active', active);
 }
 
+let dataOverlayHideTimer = null;
+
 function toggleDataOverlay() {
     isDataOverlayEnabled = !isDataOverlayEnabled;
     localStorage.setItem('dataOverlay', String(isDataOverlayEnabled));
@@ -1161,42 +1169,97 @@ function syncDataOverlayUi() {
         sideBtn.classList.toggle('active', isDataOverlayEnabled);
     }
     if (hudBtn) hudBtn.classList.toggle('active', isDataOverlayEnabled);
+    if (renderer) renderer.setTelemetryOverlay(isDataOverlayEnabled);
 }
 
-function updateDataOverlay(item) {
+function updateDataOverlay(item, options = {}) {
     const el = document.getElementById('data-overlay');
     if (!el) return;
 
-    if (!isDataOverlayEnabled || !item) {
+    const { forceShow = false, showPreview = false, links = null } = options;
+    const shouldShow = Boolean(item) && (isDataOverlayEnabled || forceShow);
+
+    if (dataOverlayHideTimer) {
+        clearTimeout(dataOverlayHideTimer);
+        dataOverlayHideTimer = null;
+    }
+
+    if (!shouldShow) {
         el.classList.remove('visible');
-        setTimeout(() => {
+        dataOverlayHideTimer = setTimeout(() => {
+            dataOverlayHideTimer = null;
             if (!el.classList.contains('visible')) el.style.display = 'none';
-        }, 320);
+        }, 480);
         return;
     }
 
+    const previewWrap = document.getElementById('data-overlay-preview');
+    const previewImg = document.getElementById('data-overlay-preview-img');
     const ctxEl = document.getElementById('data-overlay-context');
+    const nodeEl = document.getElementById('data-overlay-node');
     const scoreEl = document.getElementById('data-overlay-score');
     const titleEl = document.getElementById('data-overlay-title');
+    const coordsEl = document.getElementById('data-overlay-coords');
     const subEl = document.getElementById('data-overlay-sub');
+    const vecEl = document.getElementById('data-overlay-vector');
+    const linksEl = document.getElementById('data-overlay-links');
     const tagsEl = document.getElementById('data-overlay-tags');
     const palEl = document.getElementById('data-overlay-palette');
 
+    // Focus Preview image on Shift+Hover (or when explicitly requested)
+    const displayPreview = Boolean(showPreview || (isShiftPressed && isHighlighting));
+    if (previewWrap && previewImg) {
+        if (displayPreview && item.path) {
+            const isVid = /\.(mp4|webm)$/i.test(item.path);
+            const src = isElectron
+                ? (isVid
+                    ? `vv-thumb://image?p=${encodeURIComponent(item.path)}`
+                    : `vv-file://media?p=${encodeURIComponent(item.path)}`)
+                : (item.url || item.thumbUrl || '');
+            if (previewImg.dataset.srcPath !== item.path) {
+                previewImg.dataset.srcPath = item.path;
+                previewImg.src = src;
+            }
+            previewWrap.style.display = 'block';
+        } else {
+            previewWrap.style.display = 'none';
+        }
+    }
+
+    const visIdx = currentVisibleImages.findIndex(v => v.path === item.path);
+    if (nodeEl) {
+        nodeEl.textContent = `NODE_${String(visIdx >= 0 ? visIdx + 1 : 0).padStart(4, '0')}`;
+    }
+
     if (ctxEl) {
-        ctxEl.textContent = isDiscoveryActive && discoveryContextText
-            ? discoveryContextText
-            : (pinnedItem && pinnedItem.path === item.path ? 'FOCUSED' : 'INSPECT');
+        if (displayPreview) {
+            ctxEl.textContent = 'SHIFT · LINK SCAN';
+        } else if (isDiscoveryActive && discoveryContextText) {
+            ctxEl.textContent = discoveryContextText;
+        } else {
+            ctxEl.textContent = (pinnedItem && pinnedItem.path === item.path) ? 'FOCUSED' : 'INSPECT';
+        }
     }
 
     if (scoreEl) {
         if (item.aestheticScore !== undefined && item.aestheticScore !== null) {
-            scoreEl.textContent = `${item.aestheticScore.toFixed(1)}/10 ${'★'.repeat(Math.round(item.aestheticScore / 2))}`;
+            scoreEl.textContent = `AES ${item.aestheticScore.toFixed(1)}`;
         } else {
             scoreEl.textContent = '';
         }
     }
 
     if (titleEl) titleEl.textContent = item.name || '';
+
+    if (coordsEl) {
+        const cxVal = is3D ? (item.x3 || 0) : (item.x || 0);
+        const cyVal = is3D ? (item.y3 || 0) : (item.y || 0);
+        const czVal = is3D ? (item.z3 || 0) : 0;
+        const fmt = (n) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}`;
+        coordsEl.textContent = is3D
+            ? `X ${fmt(cxVal)}   Y ${fmt(cyVal)}   Z ${fmt(czVal)}`
+            : `X ${fmt(cxVal)}   Y ${fmt(cyVal)}   2D/${semanticLayout.toUpperCase()}`;
+    }
 
     if (subEl) {
         const parts = [
@@ -1206,6 +1269,41 @@ function updateDataOverlay(item) {
             item.created ? new Date(item.created).toLocaleDateString() : ''
         ].filter(Boolean);
         subEl.textContent = parts.join(' · ');
+    }
+
+    // Live 28-bar Vector Signature sparkline (Detroit Underground DUCD4 style)
+    if (vecEl) {
+        const feat = item.features;
+        if (feat && feat.length >= 28) {
+            const bars = 28;
+            const stride = Math.max(1, Math.floor(feat.length / bars));
+            let html = '';
+            for (let b = 0; b < bars; b++) {
+                const pct = Math.max(8, Math.min(100, Math.round(Math.abs(feat[b * stride]) * 950)));
+                html += `<span class="vec-bar" style="height:${pct}%"></span>`;
+            }
+            vecEl.innerHTML = html;
+            vecEl.style.display = 'flex';
+        } else {
+            vecEl.style.display = 'none';
+        }
+    }
+
+    // Connected nodes readout during Shift+Hover link scan
+    if (linksEl) {
+        const activeLinks = Array.isArray(links) ? links.filter(l => l.item && l.item.path !== item.path).slice(0, 4) : [];
+        if (activeLinks.length > 0) {
+            linksEl.innerHTML = activeLinks.map((l, i) => {
+                const nm = (l.item.name || '').replace(/\.[^/.]+$/, '');
+                const shortNm = nm.length > 22 ? nm.slice(0, 21) + '…' : nm;
+                const pct = Math.round(Math.max(0, l.sim) * 100);
+                return `<div class="data-link-row"><span class="data-link-idx">${String(i + 1).padStart(2, '0')}</span><span class="data-link-pill">${escapeHtml(shortNm)}</span><span class="data-link-sim">${pct}%</span></div>`;
+            }).join('');
+            linksEl.style.display = 'flex';
+        } else {
+            linksEl.style.display = 'none';
+            linksEl.innerHTML = '';
+        }
     }
 
     if (tagsEl) {
@@ -1419,12 +1517,31 @@ lightboxEl.onclick = (e) => {
 // ============================================
 
 let somWorker = null;
+let activeLayoutCancel = null;
+
+function resetSOMWorker() {
+    if (somWorker) {
+        try {
+            somWorker.terminate();
+        } catch (_) {}
+        somWorker = null;
+    }
+}
+
+function cancelActiveLayout() {
+    if (activeLayoutCancel) {
+        const cancelFn = activeLayoutCancel;
+        activeLayoutCancel = null;
+        cancelFn();
+    }
+}
 
 function initSOMWorker() {
     if (somWorker) return somWorker;
     somWorker = new Worker('js/som-worker.js');
     somWorker.onerror = (error) => {
         console.error('Worker Error:', error);
+        resetSOMWorker();
         setLoading(false);
         showToast('Clustering worker error');
     };
@@ -1432,31 +1549,90 @@ function initSOMWorker() {
 }
 
 function runWorkerLayout(type, payload) {
+    // Supersede any in-flight layout job cleanly so workers can never queue or deadlock
+    if (activeLayoutCancel) {
+        cancelActiveLayout();
+        resetSOMWorker();
+    }
+
     return new Promise((resolve, reject) => {
         const worker = initSOMWorker();
+        const startTime = Date.now();
+        let settled = false;
+
+        const bar = document.getElementById('progress-bar');
+        const pctEl = document.getElementById('progress-percentage');
+        const statProcessed = document.getElementById('stat-processed');
+        const statTotal = document.getElementById('stat-total');
+        const statSpeed = document.getElementById('stat-speed');
+        const statEta = document.getElementById('stat-eta');
+        if (bar) bar.style.width = '0%';
+        if (pctEl) pctEl.textContent = '0%';
+        if (statProcessed) statProcessed.textContent = '0';
+        if (statTotal) statTotal.textContent = String(payload.vectors ? payload.vectors.length : 0);
+        if (statSpeed) statSpeed.textContent = '--';
+        if (statEta) statEta.textContent = '--';
+
+        const cleanup = () => {
+            worker.removeEventListener('message', onMessage);
+            worker.removeEventListener('error', onError);
+            if (activeLayoutCancel === cancelJob) {
+                activeLayoutCancel = null;
+            }
+        };
+
+        const cancelJob = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            const abortErr = new Error('Layout superseded');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+        };
 
         const onMessage = (e) => {
-            const { type: msgType, data } = e.data;
+            if (settled) return;
+            const { type: msgType, data } = e.data || {};
             if (msgType === 'progress') {
-                const pct = Math.round((data.current / data.total) * 100);
-                updateStatus(`TRAINING: ${pct}%`);
-                const bar = document.getElementById('progress-bar');
-                const pctEl = document.getElementById('progress-percentage');
+                const pct = Math.max(0, Math.min(100, Math.round((data.current / Math.max(1, data.total)) * 100)));
+                const phaseLabel = data.phase || 'TRAINING';
+                updateStatus(`${phaseLabel}: ${pct}%`);
                 if (bar) bar.style.width = `${pct}%`;
                 if (pctEl) pctEl.textContent = `${pct}%`;
+                if (data.done !== undefined && data.totalItems !== undefined) {
+                    if (statProcessed) statProcessed.textContent = String(data.done);
+                    if (statTotal) statTotal.textContent = String(data.totalItems);
+                }
+                const elapsed = Math.max(0.1, (Date.now() - startTime) / 1000);
+                if (pct > 2 && pct < 100) {
+                    const estRemaining = (elapsed * (100 - pct)) / pct;
+                    if (statEta) {
+                        statEta.textContent = estRemaining < 60
+                            ? `${Math.max(1, Math.round(estRemaining))}s`
+                            : `${Math.floor(estRemaining / 60)}m ${Math.round(estRemaining % 60)}s`;
+                    }
+                } else if (pct >= 100 && statEta) {
+                    statEta.textContent = '0s';
+                }
             } else if (msgType === 'complete') {
-                worker.removeEventListener('message', onMessage);
-                worker.removeEventListener('error', onError);
+                settled = true;
+                cleanup();
                 resolve(data.positions);
+            } else if (msgType === 'error') {
+                settled = true;
+                cleanup();
+                reject(new Error(data && data.message ? data.message : 'Clustering worker failed'));
             }
         };
 
         const onError = (err) => {
-            worker.removeEventListener('message', onMessage);
-            worker.removeEventListener('error', onError);
+            if (settled) return;
+            settled = true;
+            cleanup();
             reject(err);
         };
 
+        activeLayoutCancel = cancelJob;
         worker.addEventListener('message', onMessage);
         worker.addEventListener('error', onError);
         worker.postMessage({ type, data: payload });
@@ -1468,7 +1644,7 @@ function trainSOMAsync(vectors, width, height, depth, iterations) {
 }
 
 function trainUMAPAsync(vectors, is3DMode) {
-    return runWorkerLayout('umap', { vectors, is3D: is3DMode, nNeighbors: 12, epochs: 180 });
+    return runWorkerLayout('umap', { vectors, is3D: is3DMode, nNeighbors: 12, epochs: 160 });
 }
 
 function findDuplicatesAsync(vectors, threshold) {
@@ -1476,16 +1652,20 @@ function findDuplicatesAsync(vectors, threshold) {
         const worker = initSOMWorker();
 
         const onMessage = (e) => {
-            const { type, data } = e.data;
+            const { type, data } = e.data || {};
             if (type === 'duplicates-progress') {
                 const summary = document.getElementById('duplicates-summary');
                 if (summary) {
-                    summary.textContent = `Scanning embeddings... ${Math.round((data.current / data.total) * 100)}%`;
+                    summary.textContent = `Scanning embeddings... ${Math.round((data.current / Math.max(1, data.total)) * 100)}%`;
                 }
             } else if (type === 'duplicates-complete') {
                 worker.removeEventListener('message', onMessage);
                 worker.removeEventListener('error', onError);
                 resolve(data.clusters);
+            } else if (type === 'error') {
+                worker.removeEventListener('message', onMessage);
+                worker.removeEventListener('error', onError);
+                reject(new Error(data && data.message ? data.message : 'Duplicate scan failed'));
             }
         };
 
@@ -1937,123 +2117,164 @@ function resolveCollisions3D(list, xKey = 'x3', yKey = 'y3', zKey = 'z3') {
 
 async function train2D() {
     const valid = images.filter(i => i.features);
-    if (valid.length === 0) return;
+    if (valid.length === 0) {
+        setLoading(false);
+        return;
+    }
 
     updateStatus('MAPPING_SEMANTIC_2D');
     setLoading(true, false);
 
-    const vectors = valid.map(i => i.features);
-    const gridSize = Math.max(2, Math.ceil(Math.sqrt(vectors.length) * 1.45));
-    const iterations = Math.min(4000, Math.max(600, vectors.length * 2));
+    try {
+        const vectors = valid.map(i => i.features);
+        const gridSize = Math.min(78, Math.max(2, Math.ceil(Math.sqrt(vectors.length) * 1.18)));
+        const iterations = Math.min(2400, Math.max(500, vectors.length));
 
-    const positions = await trainSOMAsync(vectors, gridSize, gridSize, 1, iterations);
+        const positions = await trainSOMAsync(vectors, gridSize, gridSize, 1, iterations);
 
-    valid.forEach((img, i) => {
-        img.x = positions[i].x;
-        img.y = positions[i].y;
-    });
+        valid.forEach((img, i) => {
+            img.x = positions[i].x;
+            img.y = positions[i].y;
+        });
 
-    resolveCollisions2D(valid, 'x', 'y');
-    await saveData();
-    setLoading(false);
-    displayImages(images);
-    centerMap();
-    updateLibraryImageCount();
+        resolveCollisions2D(valid, 'x', 'y');
+        displayImages(images);
+        centerMap();
+        updateLibraryImageCount();
+        if (!activeLayoutCancel) setLoading(false);
+        await saveData();
+    } catch (err) {
+        if (err && err.name !== 'AbortError') {
+            console.error('2D SOM training failed:', err);
+            showToast('2D semantic mapping failed');
+        }
+    } finally {
+        if (!activeLayoutCancel) setLoading(false);
+    }
 }
 
 async function train3D() {
     const valid = images.filter(i => i.features);
-    if (valid.length === 0) return;
+    if (valid.length === 0) {
+        setLoading(false);
+        return;
+    }
 
     updateStatus('MAPPING_SEMANTIC_3D');
     setLoading(true, false);
 
-    const vectors = valid.map(i => i.features);
-    const gridSize = Math.max(2, Math.ceil(Math.cbrt(vectors.length) * 1.8));
-    const iterations = Math.min(4000, Math.max(600, vectors.length * 2));
+    try {
+        const vectors = valid.map(i => i.features);
+        const gridSize = Math.min(17, Math.max(2, Math.ceil(Math.cbrt(vectors.length) * 1.28)));
+        const iterations = Math.min(2400, Math.max(500, vectors.length));
 
-    const positions = await trainSOMAsync(vectors, gridSize, gridSize, gridSize, iterations);
+        const positions = await trainSOMAsync(vectors, gridSize, gridSize, gridSize, iterations);
 
-    valid.forEach((img, i) => {
-        img.x3 = positions[i].x;
-        img.y3 = positions[i].y;
-        img.z3 = positions[i].z;
-    });
+        valid.forEach((img, i) => {
+            img.x3 = positions[i].x;
+            img.y3 = positions[i].y;
+            img.z3 = positions[i].z;
+        });
 
-    resolveCollisions3D(valid, 'x3', 'y3', 'z3');
-    await saveData();
-    setLoading(false);
-    displayImages(images);
+        resolveCollisions3D(valid, 'x3', 'y3', 'z3');
+        displayImages(images);
+        if (!activeLayoutCancel) setLoading(false);
+        await saveData();
+    } catch (err) {
+        if (err && err.name !== 'AbortError') {
+            console.error('3D SOM training failed:', err);
+            showToast('3D semantic mapping failed');
+        }
+    } finally {
+        if (!activeLayoutCancel) setLoading(false);
+    }
 }
 
 async function trainUMAP(is3DMode) {
     const valid = images.filter(i => i.features);
-    if (valid.length === 0) return;
+    if (valid.length === 0) {
+        setLoading(false);
+        return;
+    }
 
     updateStatus('MAPPING_UMAP');
     setLoading(true, false);
 
-    const vectors = valid.map(i => i.features);
-    const positions = await trainUMAPAsync(vectors, is3DMode);
+    try {
+        const vectors = valid.map(i => i.features);
+        const positions = await trainUMAPAsync(vectors, is3DMode);
 
-    valid.forEach((img, i) => {
-        if (is3DMode) {
-            img.xUmap3 = positions[i].x;
-            img.yUmap3 = positions[i].y;
-            img.zUmap3 = positions[i].z;
-        } else {
-            img.xUmap = positions[i].x;
-            img.yUmap = positions[i].y;
+        valid.forEach((img, i) => {
+            if (is3DMode) {
+                img.xUmap3 = positions[i].x;
+                img.yUmap3 = positions[i].y;
+                img.zUmap3 = positions[i].z;
+            } else {
+                img.xUmap = positions[i].x;
+                img.yUmap = positions[i].y;
+            }
+        });
+
+        if (!activeLayoutCancel) setLoading(false);
+        await saveData();
+    } catch (err) {
+        if (err && err.name !== 'AbortError') {
+            console.error('UMAP layout failed:', err);
+            showToast('UMAP layout failed');
         }
-    });
-
-    await saveData();
-    setLoading(false);
+    } finally {
+        if (!activeLayoutCancel) setLoading(false);
+    }
 }
 
 async function trainColor(is3DMode) {
     const valid = images.filter(i => i.colorVector);
-    if (valid.length === 0) return;
+    if (valid.length === 0) {
+        setLoading(false);
+        return;
+    }
 
     updateStatus('MAPPING_COLOR_SPACE');
     setLoading(true, false);
 
-    const vectors = valid.map(i => i.colorVector);
-    const iterations = Math.min(3000, Math.max(600, vectors.length * 2));
-    let positions;
-
     try {
+        const vectors = valid.map(i => i.colorVector);
+        const iterations = Math.min(2000, Math.max(500, vectors.length));
+        let positions;
+
         if (is3DMode) {
-            const gridSize = Math.max(2, Math.ceil(Math.cbrt(vectors.length) * 1.8));
+            const gridSize = Math.min(17, Math.max(2, Math.ceil(Math.cbrt(vectors.length) * 1.28)));
             positions = await trainSOMAsync(vectors, gridSize, gridSize, gridSize, iterations);
         } else {
-            const gridSize = Math.max(2, Math.ceil(Math.sqrt(vectors.length) * 1.45));
+            const gridSize = Math.min(78, Math.max(2, Math.ceil(Math.sqrt(vectors.length) * 1.18)));
             positions = await trainSOMAsync(vectors, gridSize, gridSize, 1, iterations);
         }
+
+        valid.forEach((img, i) => {
+            const pos = positions[i];
+            if (is3DMode) {
+                img.xC3 = pos.x;
+                img.yC3 = pos.y;
+                img.zC3 = pos.z;
+            } else {
+                img.xC = pos.x;
+                img.yC = pos.y;
+            }
+        });
+
+        if (is3DMode) resolveCollisions3D(valid, 'xC3', 'yC3', 'zC3');
+        else resolveCollisions2D(valid, 'xC', 'yC');
+
+        if (!activeLayoutCancel) setLoading(false);
+        await saveData();
     } catch (err) {
-        console.error('Color mapping failed:', err);
-        setLoading(false);
-        showToast('Color mapping failed');
-        return;
-    }
-
-    valid.forEach((img, i) => {
-        const pos = positions[i];
-        if (is3DMode) {
-            img.xC3 = pos.x;
-            img.yC3 = pos.y;
-            img.zC3 = pos.z;
-        } else {
-            img.xC = pos.x;
-            img.yC = pos.y;
+        if (err && err.name !== 'AbortError') {
+            console.error('Color mapping failed:', err);
+            showToast('Color mapping failed');
         }
-    });
-
-    if (is3DMode) resolveCollisions3D(valid, 'xC3', 'yC3', 'zC3');
-    else resolveCollisions2D(valid, 'xC', 'yC');
-
-    await saveData();
-    setLoading(false);
+    } finally {
+        if (!activeLayoutCancel) setLoading(false);
+    }
 }
 
 function calculateLightness(is3DMode) {
@@ -2731,9 +2952,10 @@ function highlightNeighbors(targetIndex) {
     if (!target || (!target.features && !target.visualFeatures)) return;
 
     isHighlighting = true;
+    renderer.preloadHero(target.path);
 
     for (const item of items) {
-        item._renderOpacity = 0.12;
+        item._renderOpacity = 0.14;
     }
 
     const scored = [];
@@ -2744,7 +2966,7 @@ function highlightNeighbors(targetIndex) {
     }
 
     scored.sort((a, b) => b.sim - a.sim);
-    const topMatches = scored.slice(0, 20);
+    const topMatches = scored.slice(0, 18);
 
     topMatches.forEach(({ idx }) => {
         items[idx]._renderOpacity = 1;
@@ -2752,6 +2974,13 @@ function highlightNeighbors(targetIndex) {
 
     renderer.setHighlightLinks(targetIndex, topMatches);
     renderer.requestRender();
+
+    // Show Shift+Hover focus preview & linked telemetry nodes in the Sci-Fi overlay
+    const linkedEntries = topMatches
+        .filter(m => m.idx !== targetIndex)
+        .slice(0, 5)
+        .map(m => ({ item: items[m.idx], sim: m.sim }));
+    updateDataOverlay(target, { forceShow: true, showPreview: true, links: linkedEntries });
 }
 
 function clearHighlight() {
@@ -2764,6 +2993,10 @@ function clearHighlight() {
         renderer.clearHighlightLinks();
         renderer.requestRender();
     }
+    const fallbackItem = isDataOverlayEnabled
+        ? (pinnedItem || (hoveredIndex >= 0 ? currentVisibleImages[hoveredIndex] : null))
+        : null;
+    updateDataOverlay(fallbackItem);
 }
 
 // ============================================
@@ -3089,32 +3322,47 @@ async function applyFilters() {
         return;
     }
 
-    if (currentSort === 'semantic' && semanticLayout === 'som' && !is3D && filtered.length < images.length) {
+    // Only re-cluster small filtered subsets (<= 600); large subsets (e.g. UNIQUE dedup on 4k images)
+    // keep their existing semantic coordinates for instant switching.
+    if (currentSort === 'semantic' && semanticLayout === 'som' && !is3D && filtered.length < images.length && filtered.length <= 600) {
         const matchedCopies = filtered.map(img => ({ ...img }));
         const valid = matchedCopies.filter(img => img.features);
 
         if (valid.length > 2) {
             updateStatus(`CLUSTERING ${valid.length} MATCHES`);
             setLoading(true, false);
-            const gridSize = Math.max(2, Math.ceil(Math.sqrt(valid.length) * 1.45));
-            const iterations = Math.min(500, Math.max(150, valid.length * 8));
-            const positions = await trainSOMAsync(valid.map(i => i.features), gridSize, gridSize, 1, iterations);
+            try {
+                const gridSize = Math.min(36, Math.max(2, Math.ceil(Math.sqrt(valid.length) * 1.25)));
+                const iterations = Math.min(450, Math.max(120, valid.length * 4));
+                const positions = await trainSOMAsync(valid.map(i => i.features), gridSize, gridSize, 1, iterations);
 
-            if (runId !== filterRunId) return;
+                if (runId !== filterRunId) return;
 
-            valid.forEach((img, i) => {
-                img.x = positions[i].x;
-                img.y = positions[i].y;
-            });
-            resolveCollisions2D(valid, 'x', 'y');
-            setLoading(false);
+                valid.forEach((img, i) => {
+                    img.x = positions[i].x;
+                    img.y = positions[i].y;
+                });
+                resolveCollisions2D(valid, 'x', 'y');
+            } catch (err) {
+                if (err && err.name === 'AbortError') return;
+                console.error('Subset clustering failed:', err);
+            } finally {
+                if (runId === filterRunId) setLoading(false);
+            }
         } else {
             valid.forEach((img, i) => { img.x = i; img.y = 0; });
         }
 
+        if (runId !== filterRunId) return;
         displayImages(matchedCopies);
         centerMap();
         return;
+    }
+
+    if (!isAnalyzing && activeLayoutCancel) {
+        cancelActiveLayout();
+        resetSOMWorker();
+        setLoading(false);
     }
 
     displayImages(filtered);
@@ -3567,9 +3815,9 @@ function changeDriftDirection() {
 // ============================================
 
 function getDiscoveryTimings() {
-    if (discoveryPace === 'slow') return { flightMs: 2600, dwellMs: 3600 };
-    if (discoveryPace === 'fast') return { flightMs: 1050, dwellMs: 1300 };
-    return { flightMs: 1750, dwellMs: 2400 };
+    if (discoveryPace === 'slow') return { flightMs: 3200, dwellMs: 4200 };
+    if (discoveryPace === 'fast') return { flightMs: 1450, dwellMs: 1750 };
+    return { flightMs: 2250, dwellMs: 3000 };
 }
 
 function setDiscoveryPace(pace) {
@@ -3666,11 +3914,20 @@ function getSharedContextTag(a, b) {
     return '';
 }
 
+function computeWorldDistance(a, b) {
+    if (!a || !b) return 0;
+    if (is3D) {
+        const zs = renderer ? renderer.zScale : 1;
+        return Math.hypot((b.x3 || 0) - (a.x3 || 0), (b.y3 || 0) - (a.y3 || 0), ((b.z3 || 0) - (a.z3 || 0)) * zs);
+    }
+    return Math.hypot((b.x || 0) - (a.x || 0), (b.y || 0) - (a.y || 0));
+}
+
 function pickNextDiscoveryItem(current) {
     const pool = currentVisibleImages;
     if (!pool || pool.length < 2) return null;
 
-    const recentLimit = Math.min(60, Math.floor(pool.length * 0.65));
+    const recentLimit = Math.min(80, Math.floor(pool.length * 0.65));
     const recentSet = new Set(discoveryVisited.slice(-recentLimit));
 
     const candidates = [];
@@ -3679,7 +3936,8 @@ function pickNextDiscoveryItem(current) {
         if (cand.path === current.path) continue;
         if (recentSet.has(cand.path)) continue;
         const sim = computeSimilarity(current, cand);
-        candidates.push({ item: cand, sim });
+        const dist = computeWorldDistance(current, cand);
+        candidates.push({ item: cand, sim, dist });
     }
 
     // If all visible items were visited, clear memory and continue seamlessly
@@ -3688,27 +3946,41 @@ function pickNextDiscoveryItem(current) {
         for (let i = 0; i < pool.length; i++) {
             const cand = pool[i];
             if (cand.path === current.path) continue;
-            candidates.push({ item: cand, sim: computeSimilarity(current, cand) });
+            candidates.push({
+                item: cand,
+                sim: computeSimilarity(current, cand),
+                dist: computeWorldDistance(current, cand)
+            });
         }
     }
 
     if (candidates.length === 0) return null;
-    candidates.sort((a, b) => b.sim - a.sim);
 
-    // 85% tight semantic neighbor flow (top 2..6), 15% organic cluster bridge (rank 6..18)
-    const bridgeJump = Math.random() < 0.15 && candidates.length > 8;
-    let sliceStart = 0;
-    let sliceEnd = Math.min(6, candidates.length);
-    if (bridgeJump) {
-        sliceStart = Math.min(5, candidates.length - 1);
-        sliceEnd = Math.min(18, candidates.length);
+    // Estimate local neighborhood scale (25th percentile spatial distance) for calm, coherent routing
+    const dists = candidates.map(c => c.dist).sort((a, b) => a - b);
+    const localScale = Math.max(240, dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.18))] || 600);
+
+    // 88% calm local spatial+semantic glide; 12% graceful medium-range cluster bridge
+    const bridgeJump = Math.random() < 0.12 && candidates.length > 10;
+
+    for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i];
+        const distNorm = Math.min(3.0, c.dist / localScale);
+        if (bridgeJump) {
+            // Prefer semantically related images at a pleasant mid-range (avoid cross-map chaos!)
+            const idealMidPenalty = Math.abs(distNorm - 1.15) * 0.32;
+            c.score = c.sim * 0.82 - idealMidPenalty - Math.max(0, distNorm - 2.0) * 0.5;
+        } else {
+            // Calm intelligent neighborhood glide: strongly balances semantic kinship AND spatial proximity
+            c.score = c.sim * 0.72 - distNorm * 0.44;
+        }
     }
 
-    const choices = candidates.slice(sliceStart, sliceEnd);
-    // Weighted toward closer matches
+    candidates.sort((a, b) => b.score - a.score);
+
+    const choices = candidates.slice(0, Math.min(bridgeJump ? 8 : 5, candidates.length));
     const r = Math.random() * Math.random();
-    const pick = choices[Math.min(choices.length - 1, Math.floor(r * choices.length))];
-    return pick;
+    return choices[Math.min(choices.length - 1, Math.floor(r * choices.length))];
 }
 
 function discoveryNextHop() {
@@ -3738,8 +4010,9 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
     discoveryTrail.push(target.path);
     if (discoveryTrail.length > 7) discoveryTrail.shift();
     if (renderer) {
+        renderer.preloadHero(target.path);
         renderer.setDiscoveryTrail(discoveryTrail);
-        renderer.setDiscoveryFocus(target.path);
+        renderer.setDiscoveryFocus(target.path, Boolean(prevItem));
     }
 
     // Update context label in HUD
@@ -3754,16 +4027,19 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
     }
     updateHudHint();
 
-    // Sync Inspector with target image
-    pinSelection(target);
+    // Update lightweight overlay immediately without blocking takeoff with heavy Inspector neighbor math
+    updateDataOverlay(target);
 
-    const { flightMs, dwellMs } = getDiscoveryTimings();
+    const { flightMs: baseFlightMs, dwellMs } = getDiscoveryTimings();
     smoothZoom = null;
     inertiaX = 0; inertiaY = 0; inertiaRotX = 0; inertiaRotY = 0;
     discoveryDwellPhase = 0;
 
-    const scheduleNext = () => {
-        if (!isDiscoveryActive) return;
+    const onLanded = () => {
+        if (!isDiscoveryActive || discoveryCurrentPath !== target.path) return;
+        if (renderer) renderer.setDiscoveryFlightProgress(1);
+        // Sync full Inspector after smooth landing (zero takeoff frame drop!)
+        pinSelection(target);
         discoveryTimer = setTimeout(() => {
             if (isDiscoveryActive) discoveryNextHop();
         }, dwellMs);
@@ -3771,8 +4047,9 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
 
     if (is3D) {
         const zScale = renderer ? renderer.zScale : 1;
-        const nextRotX = (Math.random() - 0.5) * 14;
-        const nextRotY = (Math.random() - 0.5) * 24;
+        // Gentle, calm camera angle drift relative to CURRENT orientation (never spins 180°!)
+        const nextRotX = Math.max(-22, Math.min(22, rotX + (Math.random() - 0.5) * 9));
+        const nextRotY = rotY + (Math.random() - 0.5) * 14;
 
         const rx = (nextRotX * Math.PI) / 180;
         const ry = (nextRotY * Math.PI) / 180;
@@ -3785,37 +4062,46 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
         const y1 = ty * Math.cos(rx) - z1 * Math.sin(rx);
         const z2 = ty * Math.sin(rx) + z1 * Math.cos(rx);
 
-        // Closer landing depth so focused hero fills viewport generously with creamy 3D DOF bokeh behind it
-        const targetDepth = 310;
-        const targetCamZ = Math.max(240, Math.min(8500, targetDepth - z2));
-        const pScale = 1100 / (z2 + targetCamZ);
+        // Consistent close foreground framing so focused hero is big and crisp
+        const desiredDepth = 300;
+        const targetCamZ = Math.max(220, Math.min(8500, desiredDepth - z2));
+        const actualDepth = Math.max(200, z2 + targetCamZ);
+        const pScale = 1100 / actualDepth;
         const toTX = -x1 * pScale;
         const toTY = -y1 * pScale;
 
-        // Organic curved Bezier control point so 3D flight arcs gracefully rather than moving on rails
+        const travel3D = Math.hypot(toTX - transX, toTY - transY, targetCamZ - camZ);
+        const distFactor = Math.max(0.85, Math.min(2.1, 0.85 + travel3D / 1400));
+        const flightMs = Math.round(baseFlightMs * distFactor);
+
+        // Proportional gentle Bezier arc (subtle on short hops, graceful pullback on long bridges)
         const curveSign = Math.random() > 0.5 ? 1 : -1;
-        const ctrlTX = (transX + toTX) * 0.5 + curveSign * 90;
-        const ctrlTY = (transY + toTY) * 0.5 - 65;
-        const ctrlZ = Math.max(camZ, targetCamZ) + 340;
+        const lateralArc = Math.min(140, travel3D * 0.1);
+        const pullbackZ = Math.min(460, 120 + travel3D * 0.22);
+        const ctrlTX = (transX + toTX) * 0.5 + curveSign * lateralArc;
+        const ctrlTY = (transY + toTY) * 0.5 - Math.min(70, travel3D * 0.05);
+        const ctrlZ = Math.max(camZ, targetCamZ) + pullbackZ;
 
         camAnim = {
+            elapsed: 0,
             start: performance.now(),
             duration: flightMs,
             easeMode: 'smoother',
+            isDiscoveryFlight: true,
             bezier3D: {
                 fromTX: transX, fromTY: transY, fromZ: camZ, fromRX: rotX, fromRY: rotY,
                 ctrlTX, ctrlTY, ctrlZ,
                 toTX, toTY, toZ: targetCamZ, toRX: nextRotX, toRY: nextRotY
             },
-            onComplete: scheduleNext
+            onComplete: onLanded
         };
     } else {
         const bounds = getVisibleCanvasBounds();
         const cx = bounds.left + bounds.width / 2;
         const cy = bounds.top + bounds.height / 2;
         const tileBase = renderer ? renderer.imageSize2D : 84;
-        // Bigger focused image (~42% viewport height * 1.72 hero bloom -> prominent, tack-sharp centerpiece)
-        const targetScale = Math.max(2.9, Math.min(4.8, (bounds.height * 0.42) / Math.max(tileBase, 48)));
+        // Generous focused landing scale (combined with 2.25x hero bloom -> crisp prominent centerpiece)
+        const targetScale = Math.max(2.6, Math.min(4.6, (bounds.height * 0.36) / Math.max(tileBase, 48)));
         const startWorldX = (cx - pointX) / Math.max(scale, 0.01);
         const startWorldY = (cy - pointY) / Math.max(scale, 0.01);
         const endWorldX = target.x || 0;
@@ -3824,21 +4110,28 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
         const dy = endWorldY - startWorldY;
         const travelDist = Math.hypot(dx, dy);
 
-        // Organic curved lateral Bezier sway perpendicular to flight vector
+        // Distance-adaptive serene flight time — long bridges glide smoothly instead of rushing!
+        const distFactor = Math.max(0.85, Math.min(2.15, 0.85 + travelDist / 1600));
+        const flightMs = Math.round(baseFlightMs * distFactor);
+
+        // Subtle organic lateral curve perpendicular to path
         const swaySign = Math.random() > 0.5 ? 1 : -1;
-        const swayAmp = Math.min(260, travelDist * 0.16) * swaySign;
+        const swayAmp = Math.min(160, travelDist * 0.11) * swaySign;
         const invDist = travelDist > 1 ? 1 / travelDist : 0;
         const ctrlWX = (startWorldX + endWorldX) * 0.5 + (-dy * invDist) * swayAmp;
         const ctrlWY = (startWorldY + endWorldY) * 0.5 + (dx * invDist) * swayAmp;
 
-        const minMidScale = travelDist > 260
-            ? Math.max(0.38, Math.min(targetScale * 0.72, 920 / Math.max(travelDist, 1)))
-            : targetScale * 0.88;
+        // Gentle altitude pullback only proportional to distance (keeps context readable without diving to 0.38!)
+        const minMidScale = travelDist > 220
+            ? Math.max(0.58, Math.min(targetScale * 0.82, 1280 / Math.max(travelDist, 1)))
+            : targetScale * 0.92;
 
         camAnim = {
+            elapsed: 0,
             start: performance.now(),
             duration: flightMs,
             easeMode: 'smoother',
+            isDiscoveryFlight: true,
             arc2D: {
                 cx, cy,
                 fromWX: startWorldX, fromWY: startWorldY,
@@ -3847,7 +4140,7 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
                 fromScale: scale, toScale: targetScale,
                 midScale: minMidScale
             },
-            onComplete: scheduleNext
+            onComplete: onLanded
         };
     }
 }
@@ -3870,12 +4163,20 @@ function animationLoop(now) {
     let moved = false;
 
     if (camAnim) {
-        const t = Math.min(1, (now - camAnim.start) / camAnim.duration);
+        // Advance animation clock using clamped dt so single frame spikes NEVER cause flight skips or teleports!
+        if (camAnim.elapsed === undefined) camAnim.elapsed = Math.max(0, now - camAnim.start);
+        else camAnim.elapsed += Math.min(0.032, dt) * 1000;
+
+        const t = Math.min(1, camAnim.elapsed / Math.max(1, camAnim.duration));
         // Quintic smootherstep (zero jerk at takeoff & landing)
         const ease = camAnim.easeMode === 'smoother'
             ? (t * t * t * (t * (t * 6 - 15) + 10))
             : (1 - Math.pow(1 - t, 3));
         const inv = 1 - ease;
+
+        if (camAnim.isDiscoveryFlight && renderer) {
+            renderer.setDiscoveryFlightProgress(ease);
+        }
 
         if (camAnim.arc2D && !is3D) {
             const a = camAnim.arc2D;
@@ -3883,7 +4184,7 @@ function animationLoop(now) {
             const wy = inv * inv * a.fromWY + 2 * inv * ease * a.ctrlWY + ease * ease * a.toWY;
             const baseScale = a.fromScale + (a.toScale - a.fromScale) * ease;
             const dip = Math.sin(Math.PI * ease);
-            scale = baseScale - (baseScale - a.midScale) * dip * 0.82;
+            scale = baseScale - (baseScale - a.midScale) * dip * 0.72;
             pointX = a.cx - wx * scale;
             pointY = a.cy - wy * scale;
         } else if (camAnim.bezier3D && is3D) {
@@ -3914,12 +4215,12 @@ function animationLoop(now) {
             if (done) done();
         }
     } else if (isDiscoveryActive && !isDragging) {
-        // Subtle organic steadycam breathing while dwelling on the landed hero image
+        // Ultra-calm organic breathing while dwelling on the landed hero image
         discoveryDwellPhase += dt;
         if (is3D) {
-            rotY += Math.sin(discoveryDwellPhase * 0.9) * dt * 1.1;
-            rotX += Math.cos(discoveryDwellPhase * 0.7) * dt * 0.45;
-            camZ = Math.max(240, camZ - dt * 10);
+            rotY += Math.sin(discoveryDwellPhase * 0.55) * dt * 0.55;
+            rotX += Math.cos(discoveryDwellPhase * 0.45) * dt * 0.25;
+            camZ = Math.max(220, camZ - dt * 5);
             moved = true;
         } else {
             const bounds = getVisibleCanvasBounds();
@@ -3927,7 +4228,7 @@ function animationLoop(now) {
             const cy = bounds.top + bounds.height / 2;
             const worldX = (cx - pointX) / scale;
             const worldY = (cy - pointY) / scale;
-            scale = Math.min(5.2, scale * (1 + dt * 0.018));
+            scale = Math.min(5.0, scale * (1 + dt * 0.011));
             pointX = cx - worldX * scale;
             pointY = cy - worldY * scale;
             moved = true;

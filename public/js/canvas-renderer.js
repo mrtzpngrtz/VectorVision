@@ -115,11 +115,15 @@ class CanvasRenderer {
 
         // Smooth organic animation states
         this._animLastNow = performance.now();
-        this._dimBlend = 0;       // Smoothly lerps 0..1 when Discovery Mode activates/deactivates
-        this._heroScale = 1.0;    // Smoothly blooms 1.0..1.75 when Discovery lands on a new image
-        this._hoverScale = 1.0;   // Smoothly blooms 1.0..1.75 on hover
+        this._dimBlend = 0;            // Smoothly lerps 0..1 when Discovery Mode activates/deactivates
+        this._highlightBlend = 0;      // Smoothly lerps 0..1 on Shift+Hover neighbor links
+        this._heroWeight = 0;          // Smooth 0..1 bloom of active Discovery hero
+        this._prevHeroWeight = 0;      // Smooth 1..0 soft exit of departing Discovery hero
+        this._discoveryFlightProgress = 1; // 0..1 progress along active Discovery flight
+        this._hoverScale = 1.0;        // Smoothly blooms 1.0..1.75 on hover
         this._lastHoverIdx = null;
-        this.heroCache = new Map(); // Tiny LRU cache (6 items) of full-res textures for big focused heroes
+        this.telemetryOverlay = false; // Minimal Sci-Fi / Cartographic canvas telemetry HUD
+        this.heroCache = new Map();    // Tiny LRU cache (8 items) of full-res textures for big focused heroes
 
         // Camera/viewport state
         this.camera = {
@@ -147,6 +151,11 @@ class CanvasRenderer {
         // Baked 2D World Overview Layer (1 drawImage call when zoomed out!)
         this.worldCache = document.createElement('canvas');
         this.worldCacheCtx = this.worldCache.getContext('2d', { alpha: false });
+        // Pre-blurred 1/5-scale overview copy for zero-cost 60 FPS 2D Depth of Field (no ctx.filter!)
+        this.worldCacheBlur = document.createElement('canvas');
+        this.worldCacheBlurCtx = this.worldCacheBlur.getContext('2d', { alpha: false });
+        this._worldBlurDirty = true;
+        this._lastWorldBlurSync = 0;
         this.worldCacheBounds = null;
         this.worldCacheReady = false;
         this._bakeCursor = 0;
@@ -174,6 +183,7 @@ class CanvasRenderer {
         this.highlightNeighborIndices = null;
         this.discoveryTrailPaths = []; // Ordered array of recent paths for context flight trail
         this.discoveryFocusPath = null; // Currently focused hero tile in Discovery Mode
+        this.prevDiscoveryFocusPath = null; // Departing hero tile for silky crossfade exit
 
         // Interaction callbacks
         this.onHover = null;
@@ -313,12 +323,35 @@ class CanvasRenderer {
         wctx.imageSmoothingEnabled = true;
         wctx.imageSmoothingQuality = 'medium';
 
+        // Lightweight 1/5 scale copy for creamy, zero-cost DOF bokeh without per-frame ctx.filter
+        const blurW = Math.max(32, Math.ceil(canvasW / 5));
+        const blurH = Math.max(32, Math.ceil(canvasH / 5));
+        this.worldCacheBlur.width = blurW;
+        this.worldCacheBlur.height = blurH;
+        this.worldCacheBlurCtx.fillStyle = '#050505';
+        this.worldCacheBlurCtx.fillRect(0, 0, blurW, blurH);
+        this.worldCacheBlurCtx.imageSmoothingEnabled = true;
+        this.worldCacheBlurCtx.imageSmoothingQuality = 'low';
+        this._worldBlurDirty = true;
+
         this.worldCacheBounds = {
             minX, minY, width: worldW, height: worldH,
-            scale: wcScale, canvasW, canvasH
+            scale: wcScale, canvasW, canvasH, blurW, blurH
         };
         this.worldCacheReady = true;
         this._scheduleBakeChunk();
+    }
+
+    _syncWorldCacheBlur(force = false) {
+        if (!this.worldCacheReady || !this.worldCacheBounds) return;
+        const now = performance.now();
+        if (!force && (!this._worldBlurDirty || now - this._lastWorldBlurSync < 180)) return;
+        const b = this.worldCacheBounds;
+        const bctx = this.worldCacheBlurCtx;
+        bctx.imageSmoothingEnabled = true;
+        bctx.drawImage(this.worldCache, 0, 0, b.canvasW, b.canvasH, 0, 0, b.blurW, b.blurH);
+        this._worldBlurDirty = false;
+        this._lastWorldBlurSync = now;
     }
 
     _scheduleBakeChunk() {
@@ -335,10 +368,13 @@ class CanvasRenderer {
                 this._stampItemToWorldCache(this.items[i], i, true);
             }
             this._bakeCursor = end;
+            this._worldBlurDirty = true;
             this.requestRender();
 
             if (this._bakeCursor < this.items.length) {
                 this._scheduleBakeChunk();
+            } else {
+                this._syncWorldCacheBlur(true);
             }
         });
     }
@@ -487,21 +523,41 @@ class CanvasRenderer {
         this.highlightNeighborIndices = null;
     }
 
+    setTelemetryOverlay(enabled) {
+        this.telemetryOverlay = Boolean(enabled);
+        this.requestRender();
+    }
+
     setDiscoveryTrail(paths) {
         this.discoveryTrailPaths = Array.isArray(paths) ? paths : [];
         this.requestRender();
     }
 
-    setDiscoveryFocus(filePath) {
+    setDiscoveryFocus(filePath, inFlight = false) {
         const next = filePath || null;
         if (next !== this.discoveryFocusPath) {
+            if (this.discoveryFocusPath && this._heroWeight > 0.02) {
+                this.prevDiscoveryFocusPath = this.discoveryFocusPath;
+                this._prevHeroWeight = this._heroWeight;
+            }
             this.discoveryFocusPath = next;
+            this._discoveryFlightProgress = inFlight ? 0 : 1;
             if (next) {
-                this._heroScale = 1.05; // Organic bloom into focus
+                this._heroWeight = inFlight ? 0.02 : 0.12;
                 this._preloadFullResHero(next);
+            } else {
+                this._heroWeight = 0;
             }
         }
         this.requestRender();
+    }
+
+    setDiscoveryFlightProgress(progress) {
+        this._discoveryFlightProgress = Math.max(0, Math.min(1, progress));
+    }
+
+    preloadHero(filePath) {
+        this._preloadFullResHero(filePath);
     }
 
     _preloadFullResHero(filePath) {
@@ -511,7 +567,7 @@ class CanvasRenderer {
         const img = new Image();
         img.decoding = 'async';
         img.onload = () => {
-            if (this.heroCache.size >= 6) {
+            if (this.heroCache.size >= 8) {
                 const oldest = this.heroCache.keys().next().value;
                 this.heroCache.delete(oldest);
             }
@@ -576,6 +632,7 @@ class CanvasRenderer {
                 const idx = this._itemIndexByKey.get(key);
                 if (idx !== undefined && this.worldCacheReady && !this.is3D) {
                     this._stampItemToWorldCache(this.items[idx], idx, false);
+                    this._worldBlurDirty = true;
                 }
 
                 this._requestBackgroundRender();
@@ -636,38 +693,73 @@ class CanvasRenderer {
     render() {
         if (!this.displayWidth || !this.displayHeight) return;
 
-        // Advance organic animation curves (frame-rate independent exponential damping)
+        // Advance organic animation curves (frame-rate independent exponential damping — never harsh!)
         const now = performance.now();
-        const dt = Math.min(0.05, Math.max(0.001, (now - this._animLastNow) / 1000));
+        const dt = Math.min(0.035, Math.max(0.001, (now - this._animLastNow) / 1000));
         this._animLastNow = now;
         let keepAnimating = false;
 
+        // Soft iris-like dim blend for Discovery Mode
         const dimTarget = this.discoveryFocusPath ? 1 : 0;
         const dimDiff = dimTarget - this._dimBlend;
-        if (Math.abs(dimDiff) > 0.004) {
-            this._dimBlend += dimDiff * (1 - Math.exp(-dt * 5.5));
+        if (Math.abs(dimDiff) > 0.003) {
+            this._dimBlend += dimDiff * (1 - Math.exp(-dt * 2.2));
             keepAnimating = true;
         } else {
             this._dimBlend = dimTarget;
         }
 
-        const heroTarget = this.discoveryFocusPath ? 1.72 : 1.0;
-        const heroDiff = heroTarget - this._heroScale;
-        if (Math.abs(heroDiff) > 0.004) {
-            this._heroScale += heroDiff * (1 - Math.exp(-dt * 6.0));
+        // Smooth Shift+Hover highlight blend (no harsh flashing)
+        const hasHighlightLinks = this.highlightOriginIndex !== null &&
+                                  this.highlightNeighborIndices &&
+                                  this.highlightNeighborIndices.length > 0;
+        const hlTarget = hasHighlightLinks ? 1 : 0;
+        const hlDiff = hlTarget - this._highlightBlend;
+        if (Math.abs(hlDiff) > 0.003) {
+            this._highlightBlend += hlDiff * (1 - Math.exp(-dt * 5.2));
             keepAnimating = true;
         } else {
-            this._heroScale = heroTarget;
+            this._highlightBlend = hlTarget;
+        }
+
+        // Smooth arriving Discovery hero bloom tied gently to flight progress
+        let heroTarget = 0;
+        if (this.discoveryFocusPath) {
+            const fp = this._discoveryFlightProgress;
+            const arrivePhase = Math.max(0, Math.min(1, (fp - 0.18) / 0.82));
+            const smoothArrive = arrivePhase * arrivePhase * (3 - 2 * arrivePhase);
+            heroTarget = 0.12 + 0.88 * smoothArrive;
+        }
+        const heroDiff = heroTarget - this._heroWeight;
+        if (Math.abs(heroDiff) > 0.003) {
+            this._heroWeight += heroDiff * (1 - Math.exp(-dt * 3.0));
+            keepAnimating = true;
+        } else {
+            this._heroWeight = heroTarget;
+        }
+
+        // Smooth departing Discovery hero recession (silky crossfade back into archive)
+        if (this.prevDiscoveryFocusPath && this._prevHeroWeight > 0.004) {
+            this._prevHeroWeight *= Math.exp(-dt * 2.4);
+            if (this._prevHeroWeight <= 0.005) {
+                this._prevHeroWeight = 0;
+                this.prevDiscoveryFocusPath = null;
+            } else {
+                keepAnimating = true;
+            }
+        } else {
+            this._prevHeroWeight = 0;
+            this.prevDiscoveryFocusPath = null;
         }
 
         if (this.hoveredItem !== this._lastHoverIdx) {
             this._lastHoverIdx = this.hoveredItem;
-            this._hoverScale = 1.06;
+            this._hoverScale = 1.05;
         }
-        const hoverTarget = this.hoveredItem !== null ? (this.is3D ? 1.68 : 1.75) : 1.0;
+        const hoverTarget = this.hoveredItem !== null ? (this.is3D ? 1.72 : 1.82) : 1.0;
         const hoverDiff = hoverTarget - this._hoverScale;
         if (this.hoveredItem !== null && Math.abs(hoverDiff) > 0.004) {
-            this._hoverScale += hoverDiff * (1 - Math.exp(-dt * 11.0));
+            this._hoverScale += hoverDiff * (1 - Math.exp(-dt * 9.0));
             keepAnimating = true;
         } else {
             this._hoverScale = hoverTarget;
@@ -683,6 +775,11 @@ class CanvasRenderer {
             this._render2D(ctx);
         } else {
             this._render3D(ctx);
+        }
+
+        // Minimal Cartographic / Sci-Fi Telemetry Frame (1:24.000 inspired) when Overlay is ON
+        if (this.telemetryOverlay) {
+            this._drawCartographicHud(ctx);
         }
 
         // Marquee selection box overlay
@@ -719,7 +816,7 @@ class CanvasRenderer {
                              this.highlightNeighborIndices &&
                              this.highlightNeighborIndices.length > 0;
 
-        // FAST PATH: Blit baked 2D World Overview in ONE single drawImage call!
+        // FAST PATH: Blit baked 2D World Overview in ONE single drawImage call (zero per-frame ctx.filter!)
         if (
             this.worldCacheReady &&
             this.worldCacheBounds &&
@@ -731,22 +828,38 @@ class CanvasRenderer {
             const dw = b.width * cam.scale;
             const dh = b.height * cam.scale;
 
-            ctx.imageSmoothingEnabled = tileScreenPx >= 10;
             const effectiveDim = this._dimBlend * this.discoveryDim;
-            const discoveryBgAlpha = (!hasHighlight && effectiveDim > 0.005)
+            const discoveryBgAlpha = (!hasHighlight && effectiveDim > 0.004)
                 ? Math.max(0.05, 1 - effectiveDim)
                 : 1;
-            const dofPx = (this.dofIntensity > 0 && this._dimBlend > 0.02 && !hasHighlight)
-                ? (this.dofIntensity * this._dimBlend * 6.5)
+            const bgAlpha = hasHighlight
+                ? (1 - this._highlightBlend * 0.86)
+                : discoveryBgAlpha;
+            const dofBlend = (!hasHighlight && this.dofIntensity > 0 && this._dimBlend > 0.02)
+                ? Math.min(1, this.dofIntensity * this._dimBlend)
                 : 0;
 
             ctx.save();
-            ctx.globalAlpha = hasHighlight ? 0.14 : discoveryBgAlpha;
-            if (dofPx >= 0.4) ctx.filter = `blur(${dofPx.toFixed(1)}px)`;
-            ctx.drawImage(this.worldCache, 0, 0, b.canvasW, b.canvasH, dx, dy, dw, dh);
+            if (dofBlend > 0.04) {
+                this._syncWorldCacheBlur(false);
+                // Smoothly crossfade sharp overview into pre-blurred 1/5 overview (0.2ms, locked 60 FPS!)
+                const sharpAlpha = bgAlpha * (1 - dofBlend * 0.88);
+                if (sharpAlpha > 0.01) {
+                    ctx.imageSmoothingEnabled = tileScreenPx >= 10;
+                    ctx.globalAlpha = sharpAlpha;
+                    ctx.drawImage(this.worldCache, 0, 0, b.canvasW, b.canvasH, dx, dy, dw, dh);
+                }
+                ctx.imageSmoothingEnabled = true;
+                ctx.globalAlpha = bgAlpha * Math.min(1, dofBlend * 1.05);
+                ctx.drawImage(this.worldCacheBlur, 0, 0, b.blurW, b.blurH, dx, dy, dw, dh);
+            } else {
+                ctx.imageSmoothingEnabled = tileScreenPx >= 10;
+                ctx.globalAlpha = bgAlpha;
+                ctx.drawImage(this.worldCache, 0, 0, b.canvasW, b.canvasH, dx, dy, dw, dh);
+            }
             ctx.restore();
 
-            // Draw only active overlays (highlights, selections, favorites, markers, hover)
+            // Draw only active overlays (highlights, selections, favorites, markers, heroes, hover)
             if (hasHighlight) {
                 this._draw2DHighlightOverlay(ctx, cam, tileScreenPx);
             }
@@ -754,6 +867,21 @@ class CanvasRenderer {
                 this._drawDiscoveryTrail2D(ctx, cam);
             }
             this._draw2DOverlayMarkers(ctx, cam, tileScreenPx);
+
+            if (this.prevDiscoveryFocusPath && this._prevHeroWeight > 0.005) {
+                const pIdx = this._itemIndexByKey.get(this.prevDiscoveryFocusPath);
+                if (pIdx !== undefined && pIdx !== this.hoveredItem) {
+                    const item = this.items[pIdx];
+                    this.drawEntry({
+                        item,
+                        index: pIdx,
+                        screenX: (item.x || 0) * cam.scale + cam.x,
+                        screenY: (item.y || 0) * cam.scale + cam.y,
+                        size: tileScreenPx,
+                        depth: 0
+                    }, false, this._prevHeroWeight);
+                }
+            }
 
             if (this.discoveryFocusPath) {
                 const fIdx = this._itemIndexByKey.get(this.discoveryFocusPath);
@@ -766,7 +894,7 @@ class CanvasRenderer {
                         screenY: (item.y || 0) * cam.scale + cam.y,
                         size: tileScreenPx,
                         depth: 0
-                    }, false, true);
+                    }, false, this._heroWeight);
                 }
             }
 
@@ -779,7 +907,7 @@ class CanvasRenderer {
                     screenY: (item.y || 0) * cam.scale + cam.y,
                     size: tileScreenPx,
                     depth: 0
-                }, true);
+                }, true, 0);
             }
             return;
         }
@@ -792,6 +920,7 @@ class CanvasRenderer {
 
         let hoveredEntry = null;
         let discoveryHeroEntry = null;
+        let prevHeroEntry = null;
         for (let i = 0; i < visible.length; i++) {
             const entry = visible[i];
             if (entry.index === this.hoveredItem) {
@@ -802,7 +931,11 @@ class CanvasRenderer {
                 discoveryHeroEntry = entry;
                 continue;
             }
-            this.drawEntry(entry, false);
+            if (this.prevDiscoveryFocusPath && this._prevHeroWeight > 0.005 && entry.item.path === this.prevDiscoveryFocusPath) {
+                prevHeroEntry = entry;
+                continue;
+            }
+            this.drawEntry(entry, false, 0);
         }
 
         if (hasHighlight) {
@@ -813,12 +946,16 @@ class CanvasRenderer {
             this._drawDiscoveryTrail2D(ctx, cam);
         }
 
+        if (prevHeroEntry) {
+            this.drawEntry(prevHeroEntry, false, this._prevHeroWeight);
+        }
+
         if (discoveryHeroEntry) {
-            this.drawEntry(discoveryHeroEntry, false, true);
+            this.drawEntry(discoveryHeroEntry, false, this._heroWeight);
         }
 
         if (hoveredEntry) {
-            this.drawEntry(hoveredEntry, true);
+            this.drawEntry(hoveredEntry, true, 0);
         }
     }
 
@@ -861,26 +998,69 @@ class CanvasRenderer {
         return visible;
     }
 
+    // Draw chamfered/orthogonal sci-fi circuit routing link (Detroit Underground DUCD4 style)
+    _drawTechLink(ctx, x1, y1, x2, y2, alpha, rankIdx = -1, sim = 0) {
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const absDx = Math.abs(dx);
+        const absDy = Math.abs(dy);
+
+        ctx.strokeStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = rankIdx >= 0 && rankIdx < 4 ? 1.1 : 0.85;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        // 45-degree chamfer elbow routing
+        if (absDx > absDy) {
+            const midX = x1 + Math.sign(dx) * (absDx - absDy);
+            ctx.lineTo(midX, y1);
+            ctx.lineTo(x2, y2);
+        } else {
+            const midY = y1 + Math.sign(dy) * (absDy - absDx);
+            ctx.lineTo(x1, midY);
+            ctx.lineTo(x2, y2);
+        }
+        ctx.stroke();
+
+        // Crisp 3x3 square terminal dot at target node
+        ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.92, alpha * 1.9).toFixed(3)})`;
+        ctx.fillRect(x2 - 1.5, y2 - 1.5, 3, 3);
+
+        // Inverted micro slot tag on strongest matches (01 · 94%)
+        if (rankIdx >= 0 && rankIdx < 7 && Math.hypot(dx, dy) > 48) {
+            const label = `${String(rankIdx + 1).padStart(2, '0')} · ${Math.round(Math.max(0, sim) * 100)}%`;
+            ctx.font = '700 8px "Roboto Mono", monospace';
+            const tw = ctx.measureText(label).width;
+            const px = x2 + (dx >= 0 ? 7 : -(tw + 15));
+            const py = y2 - 6;
+            const tagAlpha = Math.min(0.92, alpha * 2.1);
+
+            ctx.fillStyle = `rgba(255, 255, 255, ${tagAlpha.toFixed(3)})`;
+            ctx.fillRect(px, py, tw + 8, 12);
+            ctx.fillStyle = '#050505';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(label, px + 4, py + 6.5);
+        }
+    }
+
     _drawHighlightLinks2D(ctx, cam) {
         const originItem = this.items[this.highlightOriginIndex];
         if (!originItem) return;
         const ox = (originItem.x || 0) * cam.scale + cam.x;
         const oy = (originItem.y || 0) * cam.scale + cam.y;
+        const blend = Math.max(0.05, this._highlightBlend);
 
         ctx.save();
-        ctx.lineWidth = 1;
+        let rank = 0;
         for (const neighbor of this.highlightNeighborIndices) {
             if (neighbor.idx === this.highlightOriginIndex) continue;
             const target = this.items[neighbor.idx];
             if (!target) continue;
             const tx = (target.x || 0) * cam.scale + cam.x;
             const ty = (target.y || 0) * cam.scale + cam.y;
-            const alpha = Math.max(0.12, Math.min(0.45, neighbor.sim * 0.55));
-            ctx.strokeStyle = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
-            ctx.beginPath();
-            ctx.moveTo(ox, oy);
-            ctx.lineTo(tx, ty);
-            ctx.stroke();
+            const alpha = Math.max(0.14, Math.min(0.55, neighbor.sim * 0.62)) * blend;
+            this._drawTechLink(ctx, ox, oy, tx, ty, alpha, rank, neighbor.sim);
+            rank++;
         }
         ctx.restore();
     }
@@ -983,22 +1163,23 @@ class CanvasRenderer {
             }
         }
 
-        // Track 3D focal plane depth dynamically on focused Discovery hero (or smooth camera default)
+        // Smoothly track 3D focal plane depth on focused Discovery hero (no sudden DOF snap!)
+        let desiredFocalDepth = Math.max(400, this.camera.z * 0.85);
         if (this.discoveryFocusPath) {
             const fIdx = this._itemIndexByKey.get(this.discoveryFocusPath);
             if (fIdx !== undefined) {
                 const fItem = this.items[fIdx];
                 const fProj = this.project3D(fItem.x3 || 0, fItem.y3 || 0, fItem.z3 || 0);
-                if (fProj) this.focalDepth = fProj.depth;
+                if (fProj) desiredFocalDepth = fProj.depth;
             }
-        } else {
-            this.focalDepth = Math.max(400, this.camera.z * 0.85);
         }
+        this.focalDepth += (desiredFocalDepth - this.focalDepth) * 0.14;
 
         ctx.imageSmoothingEnabled = this.dofIntensity > 0 || !this.isDragging;
 
         let hoveredEntry = null;
         let discoveryHeroEntry = null;
+        let prevHeroEntry = null;
         for (let i = 0; i < visible.length; i++) {
             const entry = visible[i];
             if (entry.index === this.hoveredItem) {
@@ -1009,24 +1190,26 @@ class CanvasRenderer {
                 discoveryHeroEntry = entry;
                 continue;
             }
-            this.drawEntry(entry, false);
+            if (this.prevDiscoveryFocusPath && this._prevHeroWeight > 0.005 && entry.item.path === this.prevDiscoveryFocusPath) {
+                prevHeroEntry = entry;
+                continue;
+            }
+            this.drawEntry(entry, false, 0);
         }
 
         if (entryByIndex) {
             const origin = entryByIndex.get(this.highlightOriginIndex);
             if (origin) {
+                const blend = Math.max(0.05, this._highlightBlend);
                 ctx.save();
-                ctx.lineWidth = 1;
+                let rank = 0;
                 for (const neighbor of this.highlightNeighborIndices) {
                     if (neighbor.idx === this.highlightOriginIndex) continue;
                     const target = entryByIndex.get(neighbor.idx);
                     if (!target) continue;
-                    const alpha = Math.max(0.1, Math.min(0.45, neighbor.sim * 0.55));
-                    ctx.strokeStyle = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
-                    ctx.beginPath();
-                    ctx.moveTo(origin.screenX, origin.screenY);
-                    ctx.lineTo(target.screenX, target.screenY);
-                    ctx.stroke();
+                    const alpha = Math.max(0.14, Math.min(0.55, neighbor.sim * 0.62)) * blend;
+                    this._drawTechLink(ctx, origin.screenX, origin.screenY, target.screenX, target.screenY, alpha, rank, neighbor.sim);
+                    rank++;
                 }
                 ctx.restore();
             }
@@ -1036,14 +1219,19 @@ class CanvasRenderer {
             this._drawDiscoveryTrail3D(ctx);
         }
 
+        if (prevHeroEntry) {
+            ctx.imageSmoothingEnabled = true;
+            this.drawEntry(prevHeroEntry, false, this._prevHeroWeight);
+        }
+
         if (discoveryHeroEntry) {
             ctx.imageSmoothingEnabled = true;
-            this.drawEntry(discoveryHeroEntry, false, true);
+            this.drawEntry(discoveryHeroEntry, false, this._heroWeight);
         }
 
         if (hoveredEntry) {
             ctx.imageSmoothingEnabled = true;
-            this.drawEntry(hoveredEntry, true);
+            this.drawEntry(hoveredEntry, true, 0);
         }
     }
 
@@ -1076,23 +1264,200 @@ class CanvasRenderer {
 
     _strokeTrailPoints(ctx, pts) {
         if (pts.length < 2) return;
+        const dim = Math.max(0.15, this._dimBlend);
         ctx.save();
-        ctx.lineWidth = 1.25;
+        ctx.lineWidth = 1;
+        ctx.font = '600 8px "Roboto Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+
         for (let i = 1; i < pts.length; i++) {
             const t = i / (pts.length - 1);
-            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.08 + t * 0.42).toFixed(2)})`;
+            const alpha = (0.08 + t * 0.42) * dim;
+            const p0 = pts[i - 1];
+            const p1 = pts[i];
+            const dx = p1.x - p0.x;
+            const dy = p1.y - p0.y;
+            const absDx = Math.abs(dx);
+            const absDy = Math.abs(dy);
+
+            ctx.strokeStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
             ctx.beginPath();
-            ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
-            ctx.lineTo(pts[i].x, pts[i].y);
+            ctx.moveTo(p0.x, p0.y);
+            // Subtle chamfered telemetry routing along discovery path
+            if (absDx > absDy) {
+                ctx.lineTo(p0.x + Math.sign(dx) * (absDx - absDy), p0.y);
+            } else {
+                ctx.lineTo(p0.x, p0.y + Math.sign(dy) * (absDy - absDx));
+            }
+            ctx.lineTo(p1.x, p1.y);
             ctx.stroke();
         }
+
         for (let i = 0; i < pts.length; i++) {
             const t = i / (pts.length - 1);
-            ctx.fillStyle = `rgba(255, 255, 255, ${(0.18 + t * 0.72).toFixed(2)})`;
-            ctx.beginPath();
-            ctx.arc(pts[i].x, pts[i].y, i === pts.length - 1 ? 3 : 2, 0, Math.PI * 2);
-            ctx.fill();
+            const alpha = (0.18 + t * 0.72) * dim;
+            const isLast = i === pts.length - 1;
+            const sz = isLast ? 5 : 3;
+            ctx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+            ctx.fillRect(pts[i].x - sz / 2, pts[i].y - sz / 2, sz, sz);
+
+            if (this.telemetryOverlay && !isLast) {
+                ctx.fillStyle = `rgba(255, 255, 255, ${(alpha * 0.75).toFixed(3)})`;
+                ctx.fillText(`0${i + 1}`, pts[i].x + 6, pts[i].y);
+            }
         }
+        ctx.restore();
+    }
+
+    // On-subject minimal sci-fi infographic callout: corner brackets, coordinates, vector signature
+    _drawSubjectTelemetry(ctx, entry, drawW, drawH, alpha) {
+        if (alpha <= 0.04) return;
+        const { item, index, screenX, screenY } = entry;
+        const left = screenX - drawW / 2;
+        const top = screenY - drawH / 2;
+        const pad = 8;
+        const bLen = Math.min(18, Math.max(8, Math.min(drawW, drawH) * 0.14));
+
+        ctx.save();
+        // 1. Hairline corner registration brackets (┌ ┐ └ ┘)
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.82 * alpha).toFixed(3)})`;
+        ctx.lineWidth = 1;
+        const xL = left - pad, xR = left + drawW + pad;
+        const yT = top - pad, yB = top + drawH + pad;
+
+        ctx.beginPath();
+        // Top-left
+        ctx.moveTo(xL, yT + bLen); ctx.lineTo(xL, yT); ctx.lineTo(xL + bLen, yT);
+        // Top-right
+        ctx.moveTo(xR - bLen, yT); ctx.lineTo(xR, yT); ctx.lineTo(xR, yT + bLen);
+        // Bottom-left
+        ctx.moveTo(xL, yB - bLen); ctx.lineTo(xL, yB); ctx.lineTo(xL + bLen, yB);
+        // Bottom-right
+        ctx.moveTo(xR - bLen, yB); ctx.lineTo(xR, yB); ctx.lineTo(xR, yB - bLen);
+        ctx.stroke();
+
+        // Micro edge center ticks (1:24.000 cartographic registration)
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.35 * alpha).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(screenX - 4, yT); ctx.lineTo(screenX + 4, yT);
+        ctx.moveTo(screenX - 4, yB); ctx.lineTo(screenX + 4, yB);
+        ctx.moveTo(xL, screenY - 4); ctx.lineTo(xL, screenY + 4);
+        ctx.moveTo(xR, screenY - 4); ctx.lineTo(xR, screenY + 4);
+        ctx.stroke();
+
+        // Only draw full elbow callout if subject is reasonably sized on screen
+        if (Math.max(drawW, drawH) >= 54) {
+            const onRight = xR + 178 < this.displayWidth;
+            const dir = onRight ? 1 : -1;
+            const ax = onRight ? xR : xL;
+            const ay = yT + 14;
+            const elbowX = ax + dir * 20;
+            const elbowY = ay - 12;
+            const lineEndX = elbowX + dir * 138;
+
+            // Elbow leader wire + white square anchor
+            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.62 * alpha).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(elbowX, elbowY);
+            ctx.lineTo(lineEndX, elbowY);
+            ctx.stroke();
+            ctx.fillStyle = `rgba(255, 255, 255, ${(0.95 * alpha).toFixed(3)})`;
+            ctx.fillRect(ax - 2, ay - 2, 4, 4);
+
+            // Inverted white tag pill (DUCD4 style)
+            const nodeId = `NODE_${String(index + 1).padStart(4, '0')}`;
+            const rawName = (item.name || '').replace(/\.[^/.]+$/, '').toUpperCase();
+            const shortName = rawName.length > 16 ? rawName.slice(0, 15) + '…' : rawName;
+            const label = `${nodeId}  ${shortName}`;
+
+            ctx.font = '700 9px "Roboto Mono", monospace';
+            const pillW = Math.min(180, ctx.measureText(label).width + 10);
+            const pillX = onRight ? elbowX + 2 : elbowX - pillW - 2;
+            const pillY = elbowY - 15;
+
+            ctx.fillStyle = `rgba(255, 255, 255, ${(0.94 * alpha).toFixed(3)})`;
+            ctx.fillRect(pillX, pillY, pillW, 13);
+            ctx.fillStyle = '#050505';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(label, pillX + 5, pillY + 7, pillW - 10);
+
+            // Coordinates line underneath
+            const cxVal = this.is3D ? (item.x3 || 0) : (item.x || 0);
+            const cyVal = this.is3D ? (item.y3 || 0) : (item.y || 0);
+            const czVal = this.is3D ? (item.z3 || 0) : 0;
+            const coordStr = this.is3D
+                ? `X ${cxVal >= 0 ? '+' : ''}${cxVal.toFixed(0)}  Y ${cyVal >= 0 ? '+' : ''}${cyVal.toFixed(0)}  Z ${czVal >= 0 ? '+' : ''}${czVal.toFixed(0)}`
+                : `X ${cxVal >= 0 ? '+' : ''}${cxVal.toFixed(0)}  Y ${cyVal >= 0 ? '+' : ''}${cyVal.toFixed(0)}`;
+            ctx.font = '400 8px "Roboto Mono", monospace';
+            ctx.fillStyle = `rgba(220, 220, 220, ${(0.78 * alpha).toFixed(3)})`;
+            const textX = onRight ? elbowX + 2 : elbowX - 138;
+            ctx.fillText(coordStr, textX, elbowY + 9);
+
+            // Tiny 22-bar live Vector Signature sparkline (from real SigLIP embedding!)
+            const feat = item.features;
+            if (feat && feat.length >= 22) {
+                const bars = 22;
+                const stride = Math.max(1, Math.floor(feat.length / bars));
+                const baseY = elbowY + 28;
+                ctx.fillStyle = `rgba(255, 255, 255, ${(0.68 * alpha).toFixed(3)})`;
+                for (let b = 0; b < bars; b++) {
+                    const v = Math.min(1, Math.abs(feat[b * stride]) * 9.5);
+                    const bh = Math.max(1, Math.round(v * 11));
+                    ctx.fillRect(textX + b * 4, baseY - bh, 2, bh);
+                }
+                ctx.fillStyle = `rgba(255, 255, 255, ${(0.24 * alpha).toFixed(3)})`;
+                ctx.fillRect(textX, baseY + 1, bars * 4 - 2, 1);
+            }
+        }
+
+        ctx.restore();
+    }
+
+    // Subtle 1:24.000 cartographic scale bar, edge ticks, and camera telemetry reticle
+    _drawCartographicHud(ctx) {
+        const w = this.displayWidth;
+        const h = this.displayHeight;
+        if (w < 420 || h < 300) return;
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+        ctx.lineWidth = 1;
+        ctx.font = '500 8px "Roboto Mono", monospace';
+
+        // Top hairline scale ticks across center band
+        const topY = 14;
+        const spanStart = Math.round(w * 0.34);
+        const spanEnd = Math.round(w * 0.66);
+        const ticks = 12;
+        ctx.beginPath();
+        ctx.moveTo(spanStart, topY);
+        ctx.lineTo(spanEnd, topY);
+        for (let i = 0; i <= ticks; i++) {
+            const tx = spanStart + ((spanEnd - spanStart) * i) / ticks;
+            const tl = (i % 4 === 0) ? 7 : 3;
+            ctx.moveTo(tx, topY);
+            ctx.lineTo(tx, topY + tl);
+        }
+        ctx.stroke();
+
+        // Ratio / camera readout centered under top ticks (1:24.000 style)
+        const scaleRatio = this.is3D
+            ? Math.max(100, Math.round(this.camera.z * 4.5))
+            : Math.max(100, Math.round((1000 / Math.max(0.05, this.camera.scale))));
+        const ratioStr = `1:${scaleRatio.toLocaleString('en-US')}`;
+        const camStr = this.is3D
+            ? `AZ ${this.camera.rotY.toFixed(1)}°  EL ${this.camera.rotX.toFixed(1)}°  Z ${Math.round(this.camera.z)}`
+            : `CX ${Math.round(-this.camera.x / Math.max(0.01, this.camera.scale))}  CY ${Math.round(-this.camera.y / Math.max(0.01, this.camera.scale))}  ×${this.camera.scale.toFixed(2)}`;
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.fillText(`${ratioStr}   ·   ${camStr}   ·   N=${this.items.length}`, w * 0.5, topY + 10);
+
         ctx.restore();
     }
 
@@ -1123,48 +1488,67 @@ class CanvasRenderer {
         this.ctx.restore();
     }
 
-    drawEntry(entry, isHovered, isDiscoveryHero = false) {
+    drawEntry(entry, isHovered, heroWeight = 0) {
         const ctx = this.ctx;
         const { item, index, screenX, screenY, depth } = entry;
         let size = entry.size;
+        const isDiscoveryHero = heroWeight > 0.01;
+        const isShiftHighlightOrigin = this.highlightOriginIndex === index && this._highlightBlend > 0.02;
 
         let opacity = 1;
-        if (item._renderOpacity !== undefined) opacity = item._renderOpacity;
-
-        // Smoothly dim non-focused images during Discovery Mode so the active hero pops cleanly
-        const effectiveDim = this._dimBlend * this.discoveryDim;
-        if (effectiveDim > 0.005 && !isDiscoveryHero && !isHovered) {
-            const baseBgAlpha = Math.max(0.05, 1 - effectiveDim);
-            const inTrail = this.discoveryTrailPaths.length > 0 && this.discoveryTrailPaths.includes(item.path);
-            const dimAlpha = inTrail ? Math.min(0.65, baseBgAlpha * 1.85 + 0.08) : baseBgAlpha;
-            opacity = Math.min(opacity, dimAlpha);
+        if (item._renderOpacity !== undefined) {
+            // Smoothly blend Shift+Hover opacity instead of harsh snapping
+            opacity = 1 - (1 - item._renderOpacity) * Math.max(0.01, this._highlightBlend);
         }
 
-        // Adjustable 3D atmospheric depth fog
-        if (this.is3D && !isHovered && !isDiscoveryHero) {
+        // Smoothly dim non-focused images during Discovery Mode so active/departing heroes glide softly
+        const effectiveDim = this._dimBlend * this.discoveryDim;
+        let dimmedBgAlpha = 1;
+        if (effectiveDim > 0.004 && !isHovered) {
+            const baseBgAlpha = Math.max(0.05, 1 - effectiveDim);
+            const inTrail = this.discoveryTrailPaths.length > 0 && this.discoveryTrailPaths.includes(item.path);
+            dimmedBgAlpha = inTrail ? Math.min(0.68, baseBgAlpha * 1.9 + 0.08) : baseBgAlpha;
+            if (!isDiscoveryHero) {
+                opacity = Math.min(opacity, dimmedBgAlpha);
+            } else {
+                // Silky continuous opacity ramp between dimmed background and full hero brightness (no hard fade!)
+                const heroAlpha = dimmedBgAlpha + (1 - dimmedBgAlpha) * heroWeight;
+                opacity = Math.min(opacity, heroAlpha);
+            }
+        }
+
+        // Adjustable 3D atmospheric depth fog (also smoothly eases out for heroWeight)
+        if (this.is3D && !isHovered) {
+            let fogAlpha = 1;
             if (this.fogIntensity > 0) {
                 const fogStart = 1800 - this.fogIntensity * 1250;
                 if (depth > fogStart) {
                     const fogRange = 6200 - this.fogIntensity * 4300;
                     const minAlpha = Math.max(0.02, 0.32 - this.fogIntensity * 0.3);
                     const factor = Math.exp(-((depth - fogStart) / Math.max(400, fogRange)) * (1.1 + this.fogIntensity * 2.4));
-                    opacity *= Math.max(minAlpha, factor);
+                    fogAlpha *= Math.max(minAlpha, factor);
                 }
             }
-            if (depth < 380) opacity *= Math.max(0.15, (depth - 160) / 220);
+            if (depth < 380) fogAlpha *= Math.max(0.15, (depth - 160) / 220);
+            opacity *= isDiscoveryHero ? (fogAlpha + (1 - fogAlpha) * heroWeight) : fogAlpha;
         }
 
         if (isHovered) {
-            size = Math.max(size * this._hoverScale, 56);
+            size = Math.max(size * this._hoverScale, 64);
             opacity = 1;
         } else if (isDiscoveryHero) {
-            size = Math.max(size * this._heroScale, 140);
-            opacity = 1;
+            // Generous, commanding focus size with silky smooth scaling from base size -> full hero
+            const minVp = Math.min(this.displayWidth || 900, this.displayHeight || 700);
+            const maxHeroPx = Math.min(minVp * 0.62, 620);
+            const targetHeroPx = this.is3D
+                ? Math.min(maxHeroPx, Math.max(size * 2.2, minVp * 0.46))
+                : Math.min(maxHeroPx, Math.max(size * 2.25, Math.min(minVp * 0.54, 480), 230));
+            size = size + (targetHeroPx - size) * heroWeight;
         }
 
         // Compute zero-cost pre-blurred Depth of Field tier (0 = sharp, 1 = soft blur, 2 = deep bokeh)
         let dofTier = 0;
-        if (this.dofIntensity > 0 && !isHovered && !isDiscoveryHero) {
+        if (this.dofIntensity > 0 && !isHovered && heroWeight < 0.35) {
             if (this.is3D) {
                 const distFromFocus = Math.abs(depth - this.focalDepth);
                 const coc = (distFromFocus / Math.max(220, 1450 - this.dofIntensity * 950)) * this.dofIntensity;
@@ -1185,8 +1569,8 @@ class CanvasRenderer {
         let drawW = size;
         let drawH = size;
 
-        // Use full-res hero cache for large Discovery focus; pre-blurred atlas for DOF; 64px atlas for small tiles
-        const fullResHero = isDiscoveryHero && item.path ? this.heroCache.get(item.path) : null;
+        // Use full-res hero cache for large Discovery focus or Shift+Hover; pre-blurred atlas for DOF; 64px atlas for small tiles
+        const fullResHero = (heroWeight > 0.2 || isShiftHighlightOrigin) && item.path ? this.heroCache.get(item.path) : null;
         const useAtlas = !fullResHero && this.microAtlas.has(textureKey) && (dofTier > 0 || (!isHovered && !isDiscoveryHero && size <= 76));
         const texture = fullResHero || (useAtlas ? null : this.textureCache.get(textureKey));
         const slot = useAtlas ? this.microAtlas.get(textureKey) : null;
@@ -1241,11 +1625,13 @@ class CanvasRenderer {
 
             if (opacity !== 1) ctx.globalAlpha = opacity;
 
-            if (isHovered || isDiscoveryHero) {
+            const useShadow = isHovered || heroWeight > 0.08;
+            if (useShadow) {
                 ctx.save();
-                ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-                ctx.shadowBlur = isDiscoveryHero ? 28 : 20;
-                ctx.shadowOffsetY = isDiscoveryHero ? 10 : 6;
+                const sw = isHovered ? 1 : heroWeight;
+                ctx.shadowColor = `rgba(0, 0, 0, ${(0.85 * sw).toFixed(2)})`;
+                ctx.shadowBlur = isHovered ? 20 : Math.round(30 * sw);
+                ctx.shadowOffsetY = isHovered ? 6 : Math.round(12 * sw);
             }
 
             const left = screenX - drawW / 2;
@@ -1260,7 +1646,7 @@ class CanvasRenderer {
                 ctx.drawImage(texture, left, top, drawW, drawH);
             }
 
-            if (isHovered || isDiscoveryHero) ctx.restore();
+            if (useShadow) ctx.restore();
 
             if ((isVideoFile || isGifFile) && size >= 28) {
                 this.drawMediaBadge(left, top, drawW, drawH, isVideoFile ? 'VID' : 'GIF', opacity);
@@ -1311,6 +1697,17 @@ class CanvasRenderer {
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = isSelected ? 2 : 1;
             ctx.strokeRect(left - 1, top - 1, drawW + 2, drawH + 2);
+        }
+
+        // Minimal Sci-Fi Infographic Telemetry Callout directly on focused/hovered subject
+        if (isShiftHighlightOrigin) {
+            this._drawSubjectTelemetry(ctx, entry, drawW, drawH, this._highlightBlend);
+        } else if (this.telemetryOverlay) {
+            if (isDiscoveryHero && heroWeight > 0.12) {
+                this._drawSubjectTelemetry(ctx, entry, drawW, drawH, heroWeight);
+            } else if (isHovered || (isSelected && !this.discoveryFocusPath)) {
+                this._drawSubjectTelemetry(ctx, entry, drawW, drawH, 0.92);
+            }
         }
 
         if (isFavorite && size >= 24) {

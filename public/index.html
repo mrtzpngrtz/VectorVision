@@ -245,14 +245,34 @@
                 <button id="active-tag-close" onclick="clearAll()" title="Clear filter [ESC]">✕</button>
             </div>
 
-            <!-- Relevant Data Overlay (Gallery / Exhibition HUD) -->
+            <!-- Minimal Sci-Fi / Cartographic Telemetry Data Overlay -->
             <div id="data-overlay" class="data-overlay" style="display: none;">
+                <span class="overlay-corner tl"></span>
+                <span class="overlay-corner tr"></span>
+                <span class="overlay-corner bl"></span>
+                <span class="overlay-corner br"></span>
+
+                <div id="data-overlay-preview" class="data-overlay-preview" style="display: none;">
+                    <img id="data-overlay-preview-img" alt="Focus preview">
+                    <span class="data-overlay-preview-badge">FOCUS // PREVIEW</span>
+                </div>
+
                 <div class="data-overlay-top">
                     <span id="data-overlay-context" class="data-overlay-context"></span>
+                    <span id="data-overlay-node" class="data-overlay-node"></span>
                     <span id="data-overlay-score" class="data-overlay-score"></span>
                 </div>
+
                 <div id="data-overlay-title" class="data-overlay-title"></div>
+                <div id="data-overlay-coords" class="data-overlay-coords"></div>
                 <div id="data-overlay-sub" class="data-overlay-sub"></div>
+
+                <div class="data-overlay-vec-wrap">
+                    <span class="data-overlay-vec-label">VEC/SIG</span>
+                    <div id="data-overlay-vector" class="data-overlay-vector"></div>
+                </div>
+
+                <div id="data-overlay-links" class="data-overlay-links" style="display: none;"></div>
                 <div id="data-overlay-tags" class="data-overlay-tags"></div>
                 <div id="data-overlay-palette" class="data-overlay-palette"></div>
             </div>

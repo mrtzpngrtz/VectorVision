@@ -1,5 +1,80 @@
 // som-worker.js - Web Worker for FastSOM clustering, Organic UMAP-style projection, and Near-Duplicate detection
 
+// Deterministic PRNG for reproducible projections and clustering
+function createRng(seed = 0x9e3779b9) {
+    let a = seed >>> 0;
+    return function () {
+        a |= 0;
+        a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+// Normalize vector to unit length for fast dot-product cosine similarity
+function normalizeFloat32(v) {
+    const out = new Float32Array(v.length);
+    let normSq = 0;
+    for (let i = 0; i < v.length; i++) normSq += v[i] * v[i];
+    const inv = normSq > 0 ? 1 / Math.sqrt(normSq) : 1;
+    for (let i = 0; i < v.length; i++) out[i] = v[i] * inv;
+    return out;
+}
+
+// Fast deterministic sparse Johnson-Lindenstrauss projection (e.g. 768 -> 64 dims)
+// Preserves local semantic neighborhoods while speeding up SOM & UMAP by ~12x
+function projectToCompactDim(rawData, targetDim = 64) {
+    const n = rawData.length;
+    if (n === 0 || !rawData[0]) return { samples: [], dim: 0 };
+
+    const inDim = rawData[0].length;
+    if (inDim <= targetDim) {
+        const samples = new Array(n);
+        for (let i = 0; i < n; i++) {
+            const v = rawData[i];
+            samples[i] = v instanceof Float32Array ? v : Float32Array.from(v);
+        }
+        return { samples, dim: inDim };
+    }
+
+    const rng = createRng(0x56454354); // 'VECT'
+    const tapsPerOut = Math.min(inDim, 32);
+    const totalTaps = targetDim * tapsPerOut;
+    const tapIdx = new Int32Array(totalTaps);
+    const tapSign = new Int8Array(totalTaps);
+
+    for (let t = 0; t < totalTaps; t++) {
+        tapIdx[t] = Math.floor(rng() * inDim);
+        tapSign[t] = rng() < 0.5 ? 1 : -1;
+    }
+
+    const samples = new Array(n);
+    for (let i = 0; i < n; i++) {
+        const src = rawData[i];
+        const out = new Float32Array(targetDim);
+        let normSq = 0;
+
+        for (let d = 0; d < targetDim; d++) {
+            const base = d * tapsPerOut;
+            let acc = 0;
+            for (let t = 0; t < tapsPerOut; t++) {
+                acc += tapSign[base + t] * src[tapIdx[base + t]];
+            }
+            out[d] = acc;
+            normSq += acc * acc;
+        }
+
+        if (normSq > 0) {
+            const inv = 1 / Math.sqrt(normSq);
+            for (let d = 0; d < targetDim; d++) out[d] *= inv;
+        }
+        samples[i] = out;
+    }
+
+    return { samples, dim: targetDim };
+}
+
 class FastSOM {
     constructor(width, height, depth, inputDim, iterations = 1000) {
         this.width = Math.max(1, width);
@@ -17,12 +92,13 @@ class FastSOM {
         const count = samples.length;
         const dim = this.inputDim;
         const weights = this.weights;
+        const rng = createRng(0x1337BEEF);
 
         for (let n = 0; n < this.size; n++) {
-            const sample = samples[Math.floor(Math.random() * count)];
+            const sample = samples[Math.floor(rng() * count)];
             const offset = n * dim;
             for (let k = 0; k < dim; k++) {
-                weights[offset + k] = sample[k] + (Math.random() - 0.5) * 0.01;
+                weights[offset + k] = sample[k] + (rng() - 0.5) * 0.01;
             }
         }
     }
@@ -30,10 +106,11 @@ class FastSOM {
     findBMUIndex(input) {
         const dim = this.inputDim;
         const weights = this.weights;
+        const size = this.size;
         let bestIdx = 0;
         let bestDistSq = Infinity;
 
-        for (let n = 0; n < this.size; n++) {
+        for (let n = 0; n < size; n++) {
             const offset = n * dim;
             let distSq = 0;
             for (let k = 0; k < dim; k++) {
@@ -49,11 +126,12 @@ class FastSOM {
         return bestIdx;
     }
 
-    train(rawData, progressCallback) {
+    train(samples, progressCallback) {
         const dim = this.inputDim;
-        const samples = rawData.map(v => (v instanceof Float32Array ? v : Float32Array.from(v)));
+        const count = samples.length;
         this.initWeightsFromData(samples);
 
+        const rng = createRng(0xCAFEBABE);
         const maxRadius = Math.max(this.width, this.height, this.depth) / 2;
         const safeRadius = Math.max(maxRadius, 1.05);
         const timeConstant = this.iterations / Math.log(safeRadius);
@@ -63,10 +141,10 @@ class FastSOM {
         const d = this.depth;
         const wh = this.wh;
 
-        const progressStep = Math.max(10, Math.floor(this.iterations / 50));
+        const progressStep = Math.max(10, Math.floor(this.iterations / 40));
 
         for (let iter = 0; iter < this.iterations; iter++) {
-            const input = samples[Math.floor(Math.random() * samples.length)];
+            const input = samples[Math.floor(rng() * count)];
             const bmuIdx = this.findBMUIndex(input);
 
             const bmuX = bmuIdx % w;
@@ -121,33 +199,28 @@ class FastSOM {
         }
     }
 
-    mapVectors(rawData) {
+    mapVectors(samples, progressCallback) {
         const w = this.width;
         const h = this.height;
         const wh = this.wh;
-        const positions = new Array(rawData.length);
+        const total = samples.length;
+        const positions = new Array(total);
+        const progressStep = Math.max(25, Math.floor(total / 40));
 
-        for (let i = 0; i < rawData.length; i++) {
-            const vec = rawData[i] instanceof Float32Array ? rawData[i] : Float32Array.from(rawData[i]);
-            const idx = this.findBMUIndex(vec);
+        for (let i = 0; i < total; i++) {
+            const idx = this.findBMUIndex(samples[i]);
             positions[i] = {
                 x: idx % w,
                 y: Math.floor(idx / w) % h,
                 z: Math.floor(idx / wh)
             };
+
+            if (progressCallback && (i % progressStep === 0 || i === total - 1)) {
+                progressCallback(i + 1, total);
+            }
         }
         return positions;
     }
-}
-
-// Normalize vector to unit length for fast dot-product cosine similarity
-function normalizeFloat32(v) {
-    const out = new Float32Array(v.length);
-    let normSq = 0;
-    for (let i = 0; i < v.length; i++) normSq += v[i] * v[i];
-    const inv = normSq > 0 ? 1 / Math.sqrt(normSq) : 1;
-    for (let i = 0; i < v.length; i++) out[i] = v[i] * inv;
-    return out;
 }
 
 // Organic UMAP-style force-directed projection (k-NN attraction + negative sampling repulsion)
@@ -156,20 +229,20 @@ function computeOrganicUMAP(rawData, is3D, nNeighbors = 12, epochs = 180, progre
     if (n === 0) return [];
     if (n === 1) return [{ x: 0, y: 0, z: 0 }];
 
-    const dim = rawData[0].length;
+    const { samples: projected, dim } = projectToCompactDim(rawData, 64);
     const norms = new Array(n);
     for (let i = 0; i < n; i++) {
-        norms[i] = normalizeFloat32(rawData[i]);
+        norms[i] = normalizeFloat32(projected[i]);
     }
 
     const k = Math.min(nNeighbors, n - 1);
     const knnIdx = new Int32Array(n * k);
     const knnSim = new Float32Array(n * k);
 
-    // 1. Build k-NN graph
+    // 1. Build k-NN graph (0% -> 45%)
+    const knnStep = Math.max(20, Math.floor(n / 30));
     for (let i = 0; i < n; i++) {
         const vi = norms[i];
-        // Maintain top-k list
         const bestSims = new Float32Array(k).fill(-2);
         const bestIds = new Int32Array(k).fill(-1);
 
@@ -179,7 +252,6 @@ function computeOrganicUMAP(rawData, is3D, nNeighbors = 12, epochs = 180, progre
             let dot = 0;
             for (let d = 0; d < dim; d++) dot += vi[d] * vj[d];
 
-            // Insert if better than current worst in top-k
             if (dot > bestSims[k - 1]) {
                 let pos = k - 1;
                 while (pos > 0 && dot > bestSims[pos - 1]) {
@@ -198,24 +270,25 @@ function computeOrganicUMAP(rawData, is3D, nNeighbors = 12, epochs = 180, progre
             knnSim[base + m] = Math.max(0.05, bestSims[m]);
         }
 
-        if (progressCallback && i % Math.max(1, Math.floor(n / 20)) === 0) {
-            progressCallback(Math.round((i / n) * 40), 100);
+        if (progressCallback && (i % knnStep === 0 || i === n - 1)) {
+            progressCallback(Math.round(((i + 1) / n) * 45), 100, 'NEIGHBORS', i + 1, n);
         }
     }
 
     // 2. Initialize low-dimensional embedding
+    const rng = createRng(0x554D4150);
     const scaleInit = Math.sqrt(n) * 1.4;
     const posX = new Float32Array(n);
     const posY = new Float32Array(n);
     const posZ = new Float32Array(n);
 
     for (let i = 0; i < n; i++) {
-        posX[i] = (Math.random() - 0.5) * scaleInit;
-        posY[i] = (Math.random() - 0.5) * scaleInit;
-        posZ[i] = is3D ? (Math.random() - 0.5) * scaleInit : 0;
+        posX[i] = (rng() - 0.5) * scaleInit;
+        posY[i] = (rng() - 0.5) * scaleInit;
+        posZ[i] = is3D ? (rng() - 0.5) * scaleInit : 0;
     }
 
-    // 3. Optimize layout via attractive k-NN edges + negative-sampled repulsion
+    // 3. Optimize layout via attractive k-NN edges + negative-sampled repulsion (45% -> 100%)
     const negSamples = 6;
     const a = 1.6;
     const b = 0.9;
@@ -228,7 +301,6 @@ function computeOrganicUMAP(rawData, is3D, nNeighbors = 12, epochs = 180, progre
             const base = i * k;
             let xi = posX[i], yi = posY[i], zi = posZ[i];
 
-            // Attraction to k-nearest semantic neighbors
             for (let m = 0; m < k; m++) {
                 const j = knnIdx[base + m];
                 if (j < 0) continue;
@@ -254,9 +326,8 @@ function computeOrganicUMAP(rawData, is3D, nNeighbors = 12, epochs = 180, progre
                 if (is3D) posZ[j] -= fz * 0.5;
             }
 
-            // Repulsion from random negative samples
             for (let s = 0; s < negSamples; s++) {
-                const j = Math.floor(Math.random() * n);
+                const j = Math.floor(rng() * n);
                 if (j === i) continue;
 
                 const dx = xi - posX[j];
@@ -279,12 +350,10 @@ function computeOrganicUMAP(rawData, is3D, nNeighbors = 12, epochs = 180, progre
             if (is3D) posZ[i] = zi;
         }
 
-        if (progressCallback && epoch % epochStep === 0) {
-            progressCallback(40 + Math.round((epoch / epochs) * 60), 100);
+        if (progressCallback && (epoch % epochStep === 0 || epoch === epochs - 1)) {
+            progressCallback(45 + Math.round(((epoch + 1) / epochs) * 55), 100, 'LAYOUT', epoch + 1, epochs);
         }
     }
-
-    if (progressCallback) progressCallback(100, 100);
 
     const out = new Array(n);
     for (let i = 0; i < n; i++) {
@@ -293,7 +362,7 @@ function computeOrganicUMAP(rawData, is3D, nNeighbors = 12, epochs = 180, progre
     return out;
 }
 
-// Find near-duplicate clusters using cosine similarity + Union-Find
+// Find near-duplicate clusters using 2-stage (projected prefilter + exact full-dim cosine) + Union-Find
 function findDuplicateClusters(rawData, threshold = 0.94, progressCallback) {
     const n = rawData.length;
     if (n < 2) return [];
@@ -303,6 +372,16 @@ function findDuplicateClusters(rawData, threshold = 0.94, progressCallback) {
     for (let i = 0; i < n; i++) {
         norms[i] = normalizeFloat32(rawData[i]);
     }
+
+    const usePrefilter = dim > 64;
+    let projNorms = null;
+    let pDim = dim;
+    if (usePrefilter) {
+        const proj = projectToCompactDim(norms, 64);
+        projNorms = proj.samples;
+        pDim = proj.dim;
+    }
+    const coarseThreshold = Math.max(0.5, threshold - 0.16);
 
     const parent = new Int32Array(n);
     for (let i = 0; i < n; i++) parent[i] = i;
@@ -326,7 +405,15 @@ function findDuplicateClusters(rawData, threshold = 0.94, progressCallback) {
 
     for (let i = 0; i < n; i++) {
         const vi = norms[i];
+        const pi = usePrefilter ? projNorms[i] : null;
         for (let j = i + 1; j < n; j++) {
+            if (usePrefilter) {
+                const pj = projNorms[j];
+                let pDot = 0;
+                for (let d = 0; d < pDim; d++) pDot += pi[d] * pj[d];
+                if (pDot < coarseThreshold) continue;
+            }
+
             const vj = norms[j];
             let dot = 0;
             for (let d = 0; d < dim; d++) dot += vi[d] * vj[d];
@@ -336,8 +423,8 @@ function findDuplicateClusters(rawData, threshold = 0.94, progressCallback) {
                 if (dot > maxPairSim[j]) maxPairSim[j] = dot;
             }
         }
-        if (progressCallback && i % step === 0) {
-            progressCallback(i, n);
+        if (progressCallback && (i % step === 0 || i === n - 1)) {
+            progressCallback(i + 1, n);
         }
     }
 
@@ -359,45 +446,68 @@ function findDuplicateClusters(rawData, threshold = 0.94, progressCallback) {
 }
 
 self.onmessage = function (e) {
-    const { type, data } = e.data;
+    try {
+        const { type, data } = e.data || {};
 
-    if (type === 'train') {
-        const { width, height, depth, vectors, iterations } = data;
-        if (!vectors || vectors.length === 0 || !vectors[0] || vectors[0].length === 0) {
-            self.postMessage({ type: 'complete', data: { positions: [] } });
-            return;
+        if (type === 'train') {
+            const { width, height, depth, vectors, iterations } = data;
+            if (!vectors || vectors.length === 0 || !vectors[0] || vectors[0].length === 0) {
+                self.postMessage({ type: 'complete', data: { positions: [] } });
+                return;
+            }
+
+            const { samples, dim } = projectToCompactDim(vectors, 64);
+            const som = new FastSOM(width, height, depth, dim, iterations);
+
+            // Phase 1: SOM Training (0% -> 60%)
+            som.train(samples, (current, total) => {
+                const pct = Math.min(60, Math.round((current / Math.max(1, total)) * 60));
+                self.postMessage({
+                    type: 'progress',
+                    data: { current: pct, total: 100, phase: 'TRAINING', done: current, totalItems: total }
+                });
+            });
+
+            // Phase 2: Vector Mapping to BMU Grid (60% -> 100%)
+            const positions = som.mapVectors(samples, (current, total) => {
+                const pct = 60 + Math.min(40, Math.round((current / Math.max(1, total)) * 40));
+                self.postMessage({
+                    type: 'progress',
+                    data: { current: pct, total: 100, phase: 'MAPPING', done: current, totalItems: total }
+                });
+            });
+
+            self.postMessage({ type: 'complete', data: { positions } });
+        } else if (type === 'umap') {
+            const { vectors, is3D, nNeighbors = 12, epochs = 180 } = data;
+            if (!vectors || vectors.length === 0 || !vectors[0]) {
+                self.postMessage({ type: 'complete', data: { positions: [] } });
+                return;
+            }
+
+            const positions = computeOrganicUMAP(vectors, Boolean(is3D), nNeighbors, epochs, (current, total, phase, done, totalItems) => {
+                self.postMessage({
+                    type: 'progress',
+                    data: { current, total, phase: phase || 'UMAP', done, totalItems }
+                });
+            });
+            self.postMessage({ type: 'complete', data: { positions } });
+        } else if (type === 'duplicates') {
+            const { vectors, threshold = 0.94 } = data;
+            if (!vectors || vectors.length < 2) {
+                self.postMessage({ type: 'duplicates-complete', data: { clusters: [] } });
+                return;
+            }
+
+            const clusters = findDuplicateClusters(vectors, threshold, (current, total) => {
+                self.postMessage({ type: 'duplicates-progress', data: { current, total } });
+            });
+            self.postMessage({ type: 'duplicates-complete', data: { clusters } });
         }
-
-        const inputDim = vectors[0].length;
-        const som = new FastSOM(width, height, depth, inputDim, iterations);
-
-        som.train(vectors, (current, total) => {
-            self.postMessage({ type: 'progress', data: { current, total } });
+    } catch (err) {
+        self.postMessage({
+            type: 'error',
+            data: { message: err && err.message ? err.message : String(err) }
         });
-
-        const positions = som.mapVectors(vectors);
-        self.postMessage({ type: 'complete', data: { positions } });
-    } else if (type === 'umap') {
-        const { vectors, is3D, nNeighbors = 12, epochs = 180 } = data;
-        if (!vectors || vectors.length === 0 || !vectors[0]) {
-            self.postMessage({ type: 'complete', data: { positions: [] } });
-            return;
-        }
-
-        const positions = computeOrganicUMAP(vectors, Boolean(is3D), nNeighbors, epochs, (current, total) => {
-            self.postMessage({ type: 'progress', data: { current, total } });
-        });
-        self.postMessage({ type: 'complete', data: { positions } });
-    } else if (type === 'duplicates') {
-        const { vectors, threshold = 0.94 } = data;
-        if (!vectors || vectors.length < 2) {
-            self.postMessage({ type: 'duplicates-complete', data: { clusters: [] } });
-            return;
-        }
-
-        const clusters = findDuplicateClusters(vectors, threshold, (current, total) => {
-            self.postMessage({ type: 'duplicates-progress', data: { current, total } });
-        });
-        self.postMessage({ type: 'duplicates-complete', data: { clusters } });
     }
 };
