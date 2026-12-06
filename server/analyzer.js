@@ -2,10 +2,9 @@ const ort = require('onnxruntime-node');
 const sharp = require('sharp');
 const path = require('path');
 const fs = require('fs');
-const https = require('https');
 const axios = require('axios');
 const ffmpeg = require('fluent-ffmpeg');
-const { CANDIDATE_LABELS, cleanLabel } = require('./labels');
+const { cleanLabel } = require('./labels');
 
 let visionSession = null;
 let textSession = null;
@@ -56,14 +55,14 @@ function isVideo(filePath) {
 // Extract first frame from video as a temporary image
 function extractVideoFrame(videoPath) {
     return new Promise((resolve, reject) => {
-        const tempImagePath = path.join(TEMP_DIR, `frame_${Date.now()}_${Math.random().toString(36).substr(2, 9)}.jpg`);
+        const tempImagePath = path.join(TEMP_DIR, `frame_${Date.now()}_${Math.random().toString(36).slice(2, 11)}.jpg`);
         
         ffmpeg()
             .input(videoPath)
             .inputOptions(['-ss', '0'])
             .outputOptions([
                 '-vframes', '1',
-                '-vf', 'scale=224:224:force_original_aspect_ratio=decrease,pad=224:224:(ow-iw)/2:(oh-ih)/2'
+                '-vf', 'scale=384:384:force_original_aspect_ratio=decrease,pad=384:384:(ow-iw)/2:(oh-ih)/2'
             ])
             .output(tempImagePath)
             .on('end', () => {
@@ -76,45 +75,60 @@ function extractVideoFrame(videoPath) {
     });
 }
 
-// Download model if not exists
+// Download model atomically (writes to .part first so interrupted downloads never corrupt cache)
 async function downloadModel(url, outputPath, modelName, eventSender) {
     if (fs.existsSync(outputPath)) {
-        console.log(`Model already exists: ${outputPath}`);
-        return;
+        const stat = fs.statSync(outputPath);
+        if (stat.size > 0) {
+            console.log(`Model already exists: ${outputPath}`);
+            return;
+        }
+        // Remove empty leftover file
+        fs.unlinkSync(outputPath);
     }
 
     console.log(`Downloading model from ${url}...`);
-    const writer = fs.createWriteStream(outputPath);
+    const partPath = `${outputPath}.part`;
+    const writer = fs.createWriteStream(partPath);
 
-    const response = await axios({
-        url,
-        method: 'GET',
-        responseType: 'stream',
-        onDownloadProgress: (progressEvent) => {
-            if (eventSender && progressEvent.total) {
-                const percentComplete = Math.round((progressEvent.loaded / progressEvent.total) * 100);
-                eventSender.send('model-download-progress', {
-                    modelName,
-                    loaded: progressEvent.loaded,
-                    total: progressEvent.total,
-                    percent: percentComplete
-                });
+    try {
+        const response = await axios({
+            url,
+            method: 'GET',
+            responseType: 'stream',
+            onDownloadProgress: (progressEvent) => {
+                if (eventSender && !eventSender.isDestroyed() && progressEvent.total) {
+                    const percentComplete = Math.round((progressEvent.loaded / progressEvent.total) * 100);
+                    eventSender.send('model-download-progress', {
+                        modelName,
+                        loaded: progressEvent.loaded,
+                        total: progressEvent.total,
+                        percent: percentComplete
+                    });
+                }
             }
-        }
-    });
-
-    response.data.pipe(writer);
-
-    return new Promise((resolve, reject) => {
-        writer.on('finish', () => {
-            console.log(`Model downloaded: ${outputPath}`);
-            if (eventSender) {
-                eventSender.send('model-download-complete', { modelName });
-            }
-            resolve();
         });
-        writer.on('error', reject);
-    });
+
+        response.data.pipe(writer);
+
+        await new Promise((resolve, reject) => {
+            writer.on('finish', resolve);
+            writer.on('error', reject);
+            response.data.on('error', reject);
+        });
+
+        fs.renameSync(partPath, outputPath);
+        console.log(`Model downloaded: ${outputPath}`);
+        if (eventSender && !eventSender.isDestroyed()) {
+            eventSender.send('model-download-complete', { modelName });
+        }
+    } catch (err) {
+        writer.destroy();
+        if (fs.existsSync(partPath)) {
+            try { fs.unlinkSync(partPath); } catch (_) {}
+        }
+        throw err;
+    }
 }
 
 // Detect and configure hardware acceleration
@@ -152,7 +166,11 @@ function getExecutionProviders() {
 
 async function loadModel(eventSender = null) {
     if (visionSession && textSession && dinoSession) {
-        return { hardwareProvider };
+        return {
+            hardwareProvider,
+            modelSystem: aestheticSession ? 'TRIPLE' : 'DUAL',
+            hasAestheticModel: !!aestheticSession
+        };
     }
 
     try {
@@ -177,22 +195,28 @@ async function loadModel(eventSender = null) {
         console.log('Using execution providers:', executionProviders);
 
         // Load SigLIP vision model for semantic embeddings
-        visionSession = await ort.InferenceSession.create(VISION_MODEL_PATH, {
-            executionProviders: executionProviders
-        });
-        console.log('SigLIP Vision model loaded');
+        if (!visionSession) {
+            visionSession = await ort.InferenceSession.create(VISION_MODEL_PATH, {
+                executionProviders: executionProviders
+            });
+            console.log('SigLIP Vision model loaded');
+        }
 
-        // Load SigLIP text model for zero-shot classification
-        textSession = await ort.InferenceSession.create(TEXT_MODEL_PATH, {
-            executionProviders: executionProviders
-        });
-        console.log('SigLIP Text model loaded');
+        // Load SigLIP text model for zero-shot classification (reuse if loaded for text search)
+        if (!textSession) {
+            textSession = await ort.InferenceSession.create(TEXT_MODEL_PATH, {
+                executionProviders: executionProviders
+            });
+            console.log('SigLIP Text model loaded');
+        }
 
         // Load DINOv2 model for visual similarity (color, texture, style)
-        dinoSession = await ort.InferenceSession.create(DINO_MODEL_PATH, {
-            executionProviders: executionProviders
-        });
-        console.log('DINOv2 model loaded (Visual Expert)');
+        if (!dinoSession) {
+            dinoSession = await ort.InferenceSession.create(DINO_MODEL_PATH, {
+                executionProviders: executionProviders
+            });
+            console.log('DINOv2 model loaded (Visual Expert)');
+        }
 
         // Load Aesthetic Predictor (optional) for quality scoring
         if (fs.existsSync(AESTHETIC_MODEL_PATH)) {
@@ -237,19 +261,19 @@ async function loadModel(eventSender = null) {
     }
 }
 
-// Pre-encode all candidate labels for fast classification
+// Pre-encode all candidate labels for fast classification (sequential to avoid DirectML OOM)
 async function preEncodeTextLabels() {
-    // Reload labels from file to pick up any changes
     const labelsPath = require.resolve('./labels');
     delete require.cache[labelsPath];
     const { CANDIDATE_LABELS: freshLabels } = require('./labels');
-    
-    // Use fresh labels from centralized configuration
+
     cachedCandidateLabels = freshLabels;
-    cachedTextFeatures = await Promise.all(
-        freshLabels.map(label => extractTextFeatures(label))
-    );
-    
+    const encoded = new Array(freshLabels.length);
+    for (let i = 0; i < freshLabels.length; i++) {
+        encoded[i] = await extractTextFeatures(freshLabels[i]);
+    }
+    cachedTextFeatures = encoded;
+
     console.log(`\n=== LABELS LOADED: ${cachedTextFeatures.length} categories ===`);
 }
 
@@ -262,94 +286,134 @@ async function reloadLabels() {
     console.log('Labels reloaded successfully');
 }
 
-// Preprocess image for SigLIP (224x224, normalized)
+// Build SigLIP tensor from a pre-decoded 224x224 RGB raw buffer
+function buildSiglipTensor(raw224) {
+    const pixelCount = 224 * 224;
+    const float32Data = new Float32Array(3 * pixelCount);
+    const inv = 1 / 127.5; // (v/255 - 0.5) / 0.5 === v / 127.5 - 1
+
+    for (let i = 0; i < pixelCount; i++) {
+        const idx = i * 3;
+        float32Data[i] = raw224[idx] * inv - 1.0;
+        float32Data[pixelCount + i] = raw224[idx + 1] * inv - 1.0;
+        float32Data[pixelCount * 2 + i] = raw224[idx + 2] * inv - 1.0;
+    }
+
+    return new ort.Tensor('float32', float32Data, [1, 3, 224, 224]);
+}
+
+// Build DINOv2 tensor from a pre-decoded 224x224 RGB raw buffer (ImageNet normalization)
+function buildDinoTensor(raw224) {
+    const pixelCount = 224 * 224;
+    const float32Data = new Float32Array(3 * pixelCount);
+    const inv255 = 1 / 255.0;
+
+    for (let i = 0; i < pixelCount; i++) {
+        const idx = i * 3;
+        float32Data[i] = (raw224[idx] * inv255 - 0.485) / 0.229;
+        float32Data[pixelCount + i] = (raw224[idx + 1] * inv255 - 0.456) / 0.224;
+        float32Data[pixelCount * 2 + i] = (raw224[idx + 2] * inv255 - 0.406) / 0.225;
+    }
+
+    return new ort.Tensor('float32', float32Data, [1, 3, 224, 224]);
+}
+
+// Build Aesthetic Predictor tensor from a pre-decoded 384x384 RGB raw buffer
+function buildAestheticTensor(raw384) {
+    const pixelCount = 384 * 384;
+    const float32Data = new Float32Array(3 * pixelCount);
+    const inv = 1 / 127.5;
+
+    for (let i = 0; i < pixelCount; i++) {
+        const idx = i * 3;
+        float32Data[i] = raw384[idx] * inv - 1.0;
+        float32Data[pixelCount + i] = raw384[idx + 1] * inv - 1.0;
+        float32Data[pixelCount * 2 + i] = raw384[idx + 2] * inv - 1.0;
+    }
+
+    return new ort.Tensor('float32', float32Data, [1, 3, 384, 384]);
+}
+
+// Compute 64-bit perceptual difference hash (dHash) from a 9x8 grayscale buffer
+// Invariant to image resolution, scaling, and JPEG compression
+function computeDHashFromGray9x8(buf) {
+    if (!buf || buf.length < 72) return null;
+    let hash = 0n;
+    for (let row = 0; row < 8; row++) {
+        const rowOff = row * 9;
+        for (let col = 0; col < 8; col++) {
+            hash <<= 1n;
+            if (buf[rowOff + col] > buf[rowOff + col + 1]) {
+                hash |= 1n;
+            }
+        }
+    }
+    return hash.toString(16).padStart(16, '0');
+}
+
+// Fast standalone fingerprint (resolution + 64-bit dHash, ~1ms/image, no ML required)
+async function extractFastFingerprint(imagePath) {
+    if (isVideo(imagePath)) {
+        return { width: null, height: null, dHash: null };
+    }
+    try {
+        const inst = sharp(imagePath, { animated: false });
+        const [meta, gray9x8] = await Promise.all([
+            inst.metadata(),
+            inst.clone().rotate().grayscale().resize(9, 8, { fit: 'fill' }).raw().toBuffer()
+        ]);
+        // Respect EXIF orientation for effective displayed width/height
+        const swapped = meta.orientation && meta.orientation >= 5 && meta.orientation <= 8;
+        const width = swapped ? meta.height : meta.width;
+        const height = swapped ? meta.width : meta.height;
+        return {
+            width: width || null,
+            height: height || null,
+            dHash: computeDHashFromGray9x8(gray9x8)
+        };
+    } catch (_) {
+        return { width: null, height: null, dHash: null };
+    }
+}
+
+// Single-decode image preprocessing: decodes file ONCE (with EXIF auto-orient) and derives all required sizes + dHash + resolution
+async function decodeImageBuffers(imagePath, need384 = false) {
+    const rawInst = sharp(imagePath, { animated: false });
+    const base = rawInst.clone().rotate().removeAlpha();
+
+    const tasks = [
+        base.clone().resize(224, 224, { fit: 'cover' }).raw().toBuffer(),
+        base.clone().resize(50, 50, { fit: 'cover' }).raw().toBuffer({ resolveWithObject: true }),
+        need384 ? base.clone().resize(384, 384, { fit: 'cover' }).raw().toBuffer() : Promise.resolve(null),
+        base.clone().grayscale().resize(9, 8, { fit: 'fill' }).raw().toBuffer(),
+        rawInst.metadata().catch(() => ({}))
+    ];
+
+    const [raw224, raw50Obj, raw384, gray9x8, meta] = await Promise.all(tasks);
+    const swapped = meta.orientation && meta.orientation >= 5 && meta.orientation <= 8;
+    const width = swapped ? meta.height : meta.width;
+    const height = swapped ? meta.width : meta.height;
+
+    return {
+        raw224,
+        raw50: raw50Obj.data,
+        raw50Info: raw50Obj.info,
+        raw384,
+        dHash: computeDHashFromGray9x8(gray9x8),
+        width: width || null,
+        height: height || null
+    };
+}
+
+// Preprocess image for SigLIP (standalone fallback)
 async function preprocessImage(imagePath) {
-    try {
-        // SigLIP preprocessing: resize to 224x224, normalize with mean=0.5, std=0.5
-        const { data, info } = await sharp(imagePath)
-            .resize(224, 224, { fit: 'cover' })
-            .removeAlpha()
-            .raw()
-            .toBuffer({ resolveWithObject: true });
-
-        // Convert to float32 and normalize
-        const float32Data = new Float32Array(3 * 224 * 224);
-        const mean = 0.5;
-        const std = 0.5;
-
-        for (let i = 0; i < 224 * 224; i++) {
-            // RGB -> normalized channels
-            float32Data[i] = (data[i * 3] / 255.0 - mean) / std; // R
-            float32Data[224 * 224 + i] = (data[i * 3 + 1] / 255.0 - mean) / std; // G
-            float32Data[224 * 224 * 2 + i] = (data[i * 3 + 2] / 255.0 - mean) / std; // B
-        }
-
-        const tensor = new ort.Tensor('float32', float32Data, [1, 3, 224, 224]);
-        return tensor;
-    } catch (error) {
-        console.error('Error preprocessing image:', error);
-        throw error;
-    }
-}
-
-// Preprocess image for DINOv2 (224x224, ImageNet normalization)
-async function preprocessImageDINO(imagePath) {
-    try {
-        // DINOv2 preprocessing: resize to 224x224, normalize with ImageNet stats
-        const { data, info } = await sharp(imagePath)
-            .resize(224, 224, { fit: 'cover' })
-            .removeAlpha()
-            .raw()
-            .toBuffer({ resolveWithObject: true });
-
-        // Convert to float32 and normalize with ImageNet mean/std
-        const float32Data = new Float32Array(3 * 224 * 224);
-        const mean = [0.485, 0.456, 0.406];
-        const std = [0.229, 0.224, 0.225];
-
-        for (let i = 0; i < 224 * 224; i++) {
-            // RGB -> normalized channels
-            float32Data[i] = (data[i * 3] / 255.0 - mean[0]) / std[0]; // R
-            float32Data[224 * 224 + i] = (data[i * 3 + 1] / 255.0 - mean[1]) / std[1]; // G
-            float32Data[224 * 224 * 2 + i] = (data[i * 3 + 2] / 255.0 - mean[2]) / std[2]; // B
-        }
-
-        const tensor = new ort.Tensor('float32', float32Data, [1, 3, 224, 224]);
-        return tensor;
-    } catch (error) {
-        console.error('Error preprocessing image for DINO:', error);
-        throw error;
-    }
-}
-
-// Preprocess image for Aesthetic Predictor (384x384, SigLIP normalization)
-async function preprocessImageAesthetic(imagePath) {
-    try {
-        // Aesthetic model preprocessing: resize to 384x384, normalize with mean=0.5, std=0.5
-        const { data, info } = await sharp(imagePath)
-            .resize(384, 384, { fit: 'cover' })
-            .removeAlpha()
-            .raw()
-            .toBuffer({ resolveWithObject: true });
-
-        // Convert to float32 and normalize
-        const float32Data = new Float32Array(3 * 384 * 384);
-        const mean = 0.5;
-        const std = 0.5;
-
-        for (let i = 0; i < 384 * 384; i++) {
-            // RGB -> normalized channels
-            float32Data[i] = (data[i * 3] / 255.0 - mean) / std; // R
-            float32Data[384 * 384 + i] = (data[i * 3 + 1] / 255.0 - mean) / std; // G
-            float32Data[384 * 384 * 2 + i] = (data[i * 3 + 2] / 255.0 - mean) / std; // B
-        }
-
-        const tensor = new ort.Tensor('float32', float32Data, [1, 3, 384, 384]);
-        return tensor;
-    } catch (error) {
-        console.error('Error preprocessing image for aesthetic model:', error);
-        throw error;
-    }
+    const raw224 = await sharp(imagePath)
+        .rotate()
+        .resize(224, 224, { fit: 'cover' })
+        .removeAlpha()
+        .raw()
+        .toBuffer();
+    return buildSiglipTensor(raw224);
 }
 
 // Load SigLIP tokenizer
@@ -412,19 +476,31 @@ async function tokenizeText(text) {
 }
 
 
-// Extract image features using SigLIP
-async function extractImageFeatures(imagePath) {
+// L2-normalize a vector safely
+function normalizeVector(vec) {
+    let normSq = 0;
+    for (let i = 0; i < vec.length; i++) {
+        normSq += vec[i] * vec[i];
+    }
+    const norm = Math.sqrt(normSq);
+    if (norm === 0 || !Number.isFinite(norm)) return vec;
+    const out = new Array(vec.length);
+    for (let i = 0; i < vec.length; i++) {
+        out[i] = vec[i] / norm;
+    }
+    return out;
+}
+
+// Extract image features using SigLIP (accepts either a pre-decoded 224x224 raw buffer or a file path)
+async function extractImageFeatures(sourceOrRaw224) {
     try {
-        const imageTensor = await preprocessImage(imagePath);
-        
-        const feeds = { pixel_values: imageTensor };
-        const results = await visionSession.run(feeds);
-        
-        // Get image embeddings (pooled output)
+        const imageTensor = Buffer.isBuffer(sourceOrRaw224)
+            ? buildSiglipTensor(sourceOrRaw224)
+            : await preprocessImage(sourceOrRaw224);
+
+        const results = await visionSession.run({ pixel_values: imageTensor });
         const embedding = results.image_embeds || results.pooler_output;
-        const features = Array.from(embedding.data);
-        
-        return features;
+        return Array.from(embedding.data);
     } catch (error) {
         console.error('Error extracting image features:', error);
         throw error;
@@ -432,39 +508,33 @@ async function extractImageFeatures(imagePath) {
 }
 
 // Extract visual features using DINOv2 (for color, texture, style)
-async function extractVisualFeatures(imagePath) {
+async function extractVisualFeatures(raw224) {
     try {
-        const imageTensor = await preprocessImageDINO(imagePath);
-        
-        const feeds = { pixel_values: imageTensor };
-        const results = await dinoSession.run(feeds);
-        
-        // Get CLS token embedding (global visual representation)
+        const imageTensor = buildDinoTensor(raw224);
+        const results = await dinoSession.run({ pixel_values: imageTensor });
         const embedding = results.last_hidden_state || results.pooler_output;
-        
-        // DINOv2 returns [batch, seq_len, hidden_dim], we want the CLS token (first token)
-        const features = Array.from(embedding.data).slice(0, 384); // DINOv2-small has 384 dims
-        
-        return features;
+        // DINOv2 returns [batch, seq_len, hidden_dim]; take CLS token (first 384 dims)
+        return Array.from(embedding.data.subarray(0, 384));
     } catch (error) {
         console.error('Error extracting visual features (DINO):', error);
         throw error;
     }
 }
 
-// Compute cosine similarity between two vectors
+// Compute cosine similarity between two vectors (with zero-norm guard)
 function cosineSimilarity(a, b) {
     let dotProduct = 0;
     let normA = 0;
     let normB = 0;
-    
+
     for (let i = 0; i < a.length; i++) {
         dotProduct += a[i] * b[i];
         normA += a[i] * a[i];
         normB += b[i] * b[i];
     }
-    
-    return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
+
+    const denom = Math.sqrt(normA) * Math.sqrt(normB);
+    return denom > 0 ? dotProduct / denom : 0;
 }
 
 // Softmax function
@@ -472,87 +542,59 @@ function softmax(logits) {
     const maxLogit = Math.max(...logits);
     const exps = logits.map(x => Math.exp(x - maxLogit));
     const sumExps = exps.reduce((a, b) => a + b, 0);
-    return exps.map(x => x / sumExps);
+    return sumExps > 0 ? exps.map(x => x / sumExps) : logits.map(() => 0);
 }
 
 // Extract text features using SigLIP text encoder
 async function extractTextFeatures(text) {
     try {
         const inputIds = await tokenizeText(text);
-        
-        const feeds = { input_ids: inputIds };
-        const results = await textSession.run(feeds);
-        
-        // Get text embeddings
+        const results = await textSession.run({ input_ids: inputIds });
         const embedding = results.text_embeds || results.pooler_output;
-        const features = Array.from(embedding.data);
-        
-        // Normalize text features to unit length for consistent comparison
-        let norm = 0;
-        for (let i = 0; i < features.length; i++) {
-            norm += features[i] * features[i];
-        }
-        norm = Math.sqrt(norm);
-        const normalizedFeatures = features.map(v => v / norm);
-        
-        return normalizedFeatures;
+        return normalizeVector(Array.from(embedding.data));
     } catch (error) {
         console.error('Error extracting text features:', error);
         throw error;
     }
 }
 
-// Zero-shot classification with SigLIP - Using cached text features for performance
-async function classifyImage(imagePath) {
+// Zero-shot classification with SigLIP — reuses already-extracted image features (avoids running SigLIP twice!)
+async function classifyImage(imageFeaturesOrPath) {
     try {
-        const imageFeatures = await extractImageFeatures(imagePath);
-        
-        // Use cached text features (pre-encoded during model loading)
-        if (!cachedTextFeatures || !cachedCandidateLabels) {
-            console.error('Text features not cached! This should not happen.');
+        const imageFeatures = typeof imageFeaturesOrPath === 'string'
+            ? await extractImageFeatures(imageFeaturesOrPath)
+            : imageFeaturesOrPath;
+
+        if (!cachedTextFeatures || !cachedCandidateLabels || !imageFeatures) {
             return [];
         }
-        
-        // Normalize image features for better comparison
-        const imageFeaturesArray = Array.isArray(imageFeatures) ? imageFeatures : Array.from(imageFeatures);
-        let imgNorm = 0;
-        for (let i = 0; i < imageFeaturesArray.length; i++) {
-            imgNorm += imageFeaturesArray[i] * imageFeaturesArray[i];
+
+        const normalizedImageFeatures = normalizeVector(imageFeatures);
+
+        // Both vectors are unit-normalized, so dot product === cosine similarity
+        const similarities = new Array(cachedTextFeatures.length);
+        for (let i = 0; i < cachedTextFeatures.length; i++) {
+            const textFeat = cachedTextFeatures[i];
+            let dot = 0;
+            for (let j = 0; j < normalizedImageFeatures.length; j++) {
+                dot += normalizedImageFeatures[j] * textFeat[j];
+            }
+            similarities[i] = dot;
         }
-        imgNorm = Math.sqrt(imgNorm);
-        const normalizedImageFeatures = imageFeaturesArray.map(v => v / imgNorm);
-        
-        // Compute cosine similarities using cached text features (FAST!)
-        const similarities = cachedTextFeatures.map(textFeat => 
-            cosineSimilarity(normalizedImageFeatures, textFeat)
-        );
-        
-        // Apply temperature scaling and softmax
-        const temperature = 100; // CLIP's default temperature
+
+        const temperature = 100;
         const logits = similarities.map(s => s * temperature);
         const probabilities = softmax(logits);
-        
-        // Create results with probabilities
+
         const results = cachedCandidateLabels.map((label, i) => ({
             label: cleanLabel(label),
             probability: probabilities[i],
             similarity: similarities[i]
         }));
-        
-        // Sort by probability and get top results
+
         results.sort((a, b) => b.probability - a.probability);
-        
-        // Debug: Log top 5 results for first few images
-        const baseName = require('path').basename(imagePath);
-        if (Math.random() < 0.05) { // Log 5% of images
-            console.log(`\nTop 5 for ${baseName}:`);
-            results.slice(0, 5).forEach((r, i) => {
-                console.log(`  ${i+1}. ${r.label}: ${(r.probability * 100).toFixed(2)}% (sim: ${r.similarity.toFixed(4)})`);
-            });
-        }
-        
-        // Return top 5 with meaningful confidence (adaptive threshold)
-        const threshold = 0.01; // Lower threshold to 1%
+
+        const threshold = 0.01;
         const keywords = results
             .filter(r => r.probability >= threshold)
             .slice(0, 5)
@@ -560,171 +602,141 @@ async function classifyImage(imagePath) {
                 className: r.label,
                 probability: r.probability
             }));
-        
-        // Always return at least the top result
+
         if (keywords.length === 0 && results.length > 0) {
             return [{
                 className: results[0].label,
                 probability: results[0].probability
             }];
         }
-        
+
         return keywords;
     } catch (error) {
         console.error('Error classifying image:', error);
-        // Return empty array on error
         return [];
     }
 }
 
-// Simple K-means implementation for dominant colors
+// Deterministic K-means implementation for dominant colors
 function getDominantColors(pixelData, pixelCount, k = 5, maxIterations = 10) {
     if (!pixelData || pixelCount <= 0 || pixelData.length < pixelCount * 3) return [];
 
-    // Initialize centroids randomly
+    // Evenly spaced initial centroids for deterministic, reproducible palettes
     const centroids = [];
+    const stride = Math.max(1, Math.floor(pixelCount / k));
     for (let i = 0; i < k; i++) {
-        // Safe random index
-        const idx = Math.floor(Math.random() * pixelCount) * 3;
+        const idx = Math.min(pixelCount - 1, i * stride + Math.floor(stride / 2)) * 3;
         centroids.push([
-            pixelData[idx] || 0, 
-            pixelData[idx+1] || 0, 
-            pixelData[idx+2] || 0
+            pixelData[idx] || 0,
+            pixelData[idx + 1] || 0,
+            pixelData[idx + 2] || 0
         ]);
     }
 
     const assignments = new Int8Array(pixelCount);
-    
+
     for (let iter = 0; iter < maxIterations; iter++) {
         let changed = false;
-        const sums = Array(k).fill(0).map(() => [0, 0, 0]);
-        const counts = Array(k).fill(0);
+        const sums = Array.from({ length: k }, () => [0, 0, 0]);
+        const counts = new Int32Array(k);
 
-        // Assign pixels to closest centroid
         for (let i = 0; i < pixelCount; i++) {
             const idx = i * 3;
             const r = pixelData[idx];
             const g = pixelData[idx + 1];
             const b = pixelData[idx + 2];
-            
+
             let minDist = Infinity;
             let closest = 0;
-            
+
             for (let c = 0; c < k; c++) {
-                const dist = Math.pow(r - centroids[c][0], 2) + 
-                             Math.pow(g - centroids[c][1], 2) + 
-                             Math.pow(b - centroids[c][2], 2);
+                const dr = r - centroids[c][0];
+                const dg = g - centroids[c][1];
+                const db = b - centroids[c][2];
+                const dist = dr * dr + dg * dg + db * db;
                 if (dist < minDist) {
                     minDist = dist;
                     closest = c;
                 }
             }
-            
+
             if (assignments[i] !== closest) {
                 assignments[i] = closest;
                 changed = true;
             }
-            
+
             sums[closest][0] += r;
             sums[closest][1] += g;
             sums[closest][2] += b;
             counts[closest]++;
         }
-        
-        // Update centroids
+
         for (let c = 0; c < k; c++) {
             if (counts[c] > 0) {
-                centroids[c] = [
-                    sums[c][0] / counts[c],
-                    sums[c][1] / counts[c],
-                    sums[c][2] / counts[c]
-                ];
+                centroids[c][0] = sums[c][0] / counts[c];
+                centroids[c][1] = sums[c][1] / counts[c];
+                centroids[c][2] = sums[c][2] / counts[c];
             }
         }
-        
+
         if (!changed) break;
     }
-    
-    // Sort centroids by population
-    const centroidCounts = centroids.map((c, i) => ({ 
-        color: c.map(Math.round), 
-        count: 0 
+
+    const centroidCounts = centroids.map(c => ({
+        color: [Math.round(c[0]), Math.round(c[1]), Math.round(c[2])],
+        count: 0
     }));
-    
+
     for (let i = 0; i < pixelCount; i++) {
-        if (assignments[i] >= 0 && assignments[i] < k) {
-            centroidCounts[assignments[i]].count++;
-        }
+        const a = assignments[i];
+        if (a >= 0 && a < k) centroidCounts[a].count++;
     }
-    
+
     return centroidCounts
+        .filter(c => c.count > 0 && !Number.isNaN(c.color[0]))
         .sort((a, b) => b.count - a.count)
-        .map(c => c.color)
-        .filter(c => !isNaN(c[0]) && c.length === 3);
+        .map(c => c.color);
 }
 
-// Predict aesthetic score using Aesthetic Predictor V2.5
-// Takes raw image input (384x384 tensor)
-async function predictAestheticScore(imagePath) {
+// Predict aesthetic score using Aesthetic Predictor V2.5 (takes pre-decoded 384x384 buffer)
+async function predictAestheticScore(raw384) {
     try {
-        if (!aestheticSession) {
+        if (!aestheticSession || !raw384) {
             return null;
         }
-        
-        // Preprocess image for aesthetic model (384x384, normalized)
-        const imageTensor = await preprocessImageAesthetic(imagePath);
-        
-        const feeds = { input: imageTensor };
-        const results = await aestheticSession.run(feeds);
-        
-        // Get the aesthetic score (output is typically a single value or logits)
+
+        const imageTensor = buildAestheticTensor(raw384);
+        const results = await aestheticSession.run({ input: imageTensor });
         const output = results.output || results.logits || Object.values(results)[0];
-        const scoreData = Array.from(output.data);
-        
-        // If output is a single value, use it directly; if multiple values, take the first
-        const rawScore = scoreData.length === 1 ? scoreData[0] : scoreData[0];
-        
-        // Normalize score to 0-10 range (aesthetic models typically output 0-10 or similar)
-        // Clamp between 0 and 10
-        const aestheticScore = Math.max(0, Math.min(10, rawScore));
-        
-        return aestheticScore;
+        const rawScore = output.data[0];
+
+        if (!Number.isFinite(rawScore)) return null;
+        return Math.max(0, Math.min(10, Number(rawScore)));
     } catch (error) {
         console.error('Error predicting aesthetic score:', error);
         return null;
     }
 }
 
-// Extract dominant color
-async function extractColor(imagePath) {
+// Extract dominant color & palette from pre-decoded 50x50 raw buffer
+function extractColorFromBuffer(data, info) {
     try {
-        // Resize for performance (50x50 is sufficient for dominant colors)
-        const { data, info } = await sharp(imagePath)
-            .resize(50, 50, { fit: 'cover' })
-            .removeAlpha()
-            .raw()
-            .toBuffer({ resolveWithObject: true });
-        
-        // Calculate average color from the same data
         let rSum = 0, gSum = 0, bSum = 0;
         const total = info.width * info.height;
-        for(let i=0; i<total; i++) {
+        for (let i = 0; i < total; i++) {
             const idx = i * 3;
             rSum += data[idx];
-            gSum += data[idx+1];
-            bSum += data[idx+2];
+            gSum += data[idx + 1];
+            bSum += data[idx + 2];
         }
-        
+
         const avgColor = [
             Math.round(rSum / total),
             Math.round(gSum / total),
             Math.round(bSum / total)
         ];
 
-        // Calculate palette
         let palette = getDominantColors(data, total, 5);
-        
-        // Fallback if palette is empty
         if (!palette || palette.length === 0) {
             palette = [avgColor];
         }
@@ -732,7 +744,7 @@ async function extractColor(imagePath) {
         return {
             color: avgColor,
             colorVector: [avgColor[0] / 255.0, avgColor[1] / 255.0, avgColor[2] / 255.0],
-            palette: palette
+            palette
         };
     } catch (error) {
         console.error('Error extracting color:', error);
@@ -745,79 +757,122 @@ async function extractFeatures(imagePath) {
     let tempFrame = null;
     try {
         await loadModel();
-        
+
         let sourceImage = imagePath;
         const ext = path.extname(imagePath).toLowerCase();
-        // gif, mp4, webm are animated/video content
         const mediaType = ['.mp4', '.webm', '.gif'].includes(ext) ? 'video' : 'static';
-        
+
         // If it's a video (not gif), extract first frame
         if (isVideo(imagePath)) {
             try {
                 tempFrame = await extractVideoFrame(imagePath);
                 sourceImage = tempFrame;
-                console.log(`Extracted frame from video: ${path.basename(imagePath)}`);
             } catch (videoErr) {
-                console.warn(`⚠️  Skipping corrupted/unsupported video ${path.basename(imagePath)}: ${videoErr.message}`);
-                // Return minimal data for corrupted videos - they'll still appear in grid but without analysis
+                console.warn(`Skipping corrupted/unsupported video ${path.basename(imagePath)}: ${videoErr.message}`);
                 return {
                     features: null,
+                    visualFeatures: null,
+                    aestheticScore: null,
                     keywords: [{ className: mediaType, probability: 1.0 }, { className: 'unsupported', probability: 0.9 }],
-                    color: [128, 128, 128], // Gray
+                    color: [128, 128, 128],
                     colorVector: [0.5, 0.5, 0.5],
                     palette: [[128, 128, 128]]
                 };
             }
         }
-        
-        // Extract SigLIP features (semantic)
-        const features = await extractImageFeatures(sourceImage);
-        
-        // Extract DINOv2 features (visual: color, texture, style)
-        const visualFeatures = await extractVisualFeatures(sourceImage);
-        
-        // Predict aesthetic score using raw image input
-        const aestheticScore = await predictAestheticScore(sourceImage);
-        
-        // Extract keywords using zero-shot classification
-        let keywords = await classifyImage(sourceImage);
-        
-        // Add media type as a searchable keyword
-        keywords.unshift({
-            className: mediaType,
-            probability: 1.0
-        });
-        
-        // Extract color
-        const colorData = await extractColor(sourceImage);
-        
-        // Clean up temp frame if created
-        if (tempFrame && fs.existsSync(tempFrame)) {
-            fs.unlinkSync(tempFrame);
+
+        // Decode image ONCE from disk into all required sizes + perceptual dHash + resolution
+        const { raw224, raw50, raw50Info, raw384, dHash, width, height } = await decodeImageBuffers(sourceImage, !!aestheticSession);
+
+        // Extract SigLIP semantic features once, then reuse them for zero-shot classification
+        const features = await extractImageFeatures(raw224);
+        const visualFeatures = await extractVisualFeatures(raw224);
+        const aestheticScore = await predictAestheticScore(raw384);
+        const keywords = await classifyImage(features);
+
+        // Add media type as a searchable keyword (avoid duplicate if already present)
+        if (!keywords.some(k => k.className.toLowerCase() === mediaType)) {
+            keywords.unshift({
+                className: mediaType,
+                probability: 1.0
+            });
         }
-        
+
+        const colorData = extractColorFromBuffer(raw50, raw50Info);
+
+        if (tempFrame && fs.existsSync(tempFrame)) {
+            try { fs.unlinkSync(tempFrame); } catch (_) {}
+        }
+
         return {
-            features,           // SigLIP embeddings for semantic understanding
-            visualFeatures,     // DINOv2 embeddings for visual similarity
+            features,           // SigLIP embeddings (semantic)
+            visualFeatures,     // DINOv2 embeddings (visual: color, texture, style)
             aestheticScore,     // Quality score (0-10)
             keywords,
             color: colorData ? colorData.color : null,
             colorVector: colorData ? colorData.colorVector : null,
-            palette: colorData ? colorData.palette : null
+            palette: colorData ? colorData.palette : null,
+            dHash,
+            width,
+            height
         };
     } catch (error) {
-        // Clean up temp frame on error
         if (tempFrame && fs.existsSync(tempFrame)) {
-            fs.unlinkSync(tempFrame);
+            try { fs.unlinkSync(tempFrame); } catch (_) {}
         }
         console.error(`Error analyzing ${imagePath}:`, error);
         throw error;
     }
 }
 
-module.exports = { 
-    loadModel, 
+// Query embedding LRU cache for instant repeated semantic searches
+const queryEmbeddingCache = new Map();
+const MAX_QUERY_CACHE = 64;
+
+// Lightweight loader for text-to-image search (loads ONLY SigLIP text encoder + tokenizer)
+async function ensureTextModelLoaded(eventSender = null) {
+    if (textSession && clipTokenizer) return;
+
+    await downloadModel(MODEL_URLS.text, TEXT_MODEL_PATH, 'SigLIP Text', eventSender);
+    if (!textSession) {
+        const executionProviders = getExecutionProviders();
+        textSession = await ort.InferenceSession.create(TEXT_MODEL_PATH, {
+            executionProviders
+        });
+        console.log('SigLIP Text model ready for semantic search');
+    }
+    await loadTokenizer();
+}
+
+// Encode a free-form natural language prompt into a unit-normalized SigLIP text embedding
+async function encodeTextQuery(query, eventSender = null) {
+    const clean = String(query || '').trim();
+    if (!clean) return null;
+
+    const cacheKey = clean.toLowerCase();
+    if (queryEmbeddingCache.has(cacheKey)) {
+        const cached = queryEmbeddingCache.get(cacheKey);
+        queryEmbeddingCache.delete(cacheKey);
+        queryEmbeddingCache.set(cacheKey, cached);
+        return cached;
+    }
+
+    await ensureTextModelLoaded(eventSender);
+    const embedding = await extractTextFeatures(clean);
+
+    if (queryEmbeddingCache.size >= MAX_QUERY_CACHE) {
+        const oldest = queryEmbeddingCache.keys().next().value;
+        queryEmbeddingCache.delete(oldest);
+    }
+    queryEmbeddingCache.set(cacheKey, embedding);
+    return embedding;
+}
+
+module.exports = {
+    loadModel,
     extractFeatures,
+    extractFastFingerprint,
     reloadLabels,
+    encodeTextQuery,
     getHardwareProvider: () => hardwareProvider
 };

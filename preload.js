@@ -1,64 +1,91 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-// Expose protected methods that allow the renderer process to use
-// the ipcRenderer without exposing the entire object
 contextBridge.exposeInMainWorld('electronAPI', {
-    // Scan folder for images
-    scanFolder: (folderPath, recursive) => ipcRenderer.invoke('scan-folder', folderPath, recursive),
-    
-    // Load database (with optional libraryId)
+    // Folder scanning & live watching
+    scanFolder: (folderPath, recursive = false) => ipcRenderer.invoke('scan-folder', folderPath, recursive),
+    watchFolder: (folderPath, recursive = false) => ipcRenderer.invoke('watch-folder', folderPath, recursive),
+    unwatchFolder: () => ipcRenderer.invoke('unwatch-folder'),
+    onFolderChanged: (callback) => {
+        ipcRenderer.removeAllListeners('folder-changed');
+        ipcRenderer.on('folder-changed', (event, data) => callback(data));
+    },
+
+    // Binary v2 database (with transparent v1 migration)
     loadDatabase: (libraryId) => ipcRenderer.invoke('load-database', libraryId),
-    
-    // Save database (with optional libraryId)
     saveDatabase: (data, libraryId) => ipcRenderer.invoke('save-database', data, libraryId),
-    
+
+    // Collections & favorites per library
+    loadCollections: (libraryId) => ipcRenderer.invoke('load-collections', libraryId),
+    saveCollections: (payload, libraryId) => ipcRenderer.invoke('save-collections', payload, libraryId),
+
     // Library management
     getLibraries: () => ipcRenderer.invoke('get-libraries'),
     saveLibraries: (libraries) => ipcRenderer.invoke('save-libraries', libraries),
     deleteLibraryDb: (libraryId) => ipcRenderer.invoke('delete-library-db', libraryId),
-    
-    // Analyze images (returns promise). Forward forceReloadLabels so Force Rescan
-    // actually reloads labels.js (the main handler honors the 2nd arg).
-    analyzeImages: (imagePaths, forceReloadLabels = false) => ipcRenderer.invoke('analyze-images', imagePaths, forceReloadLabels),
-    
-    // Get image data as base64
+
+    // ML Analysis, fast perceptual fingerprinting & zero-shot text search
+    fingerprintImages: (imagePaths) => ipcRenderer.invoke('fingerprint-images', imagePaths),
+    onFingerprintProgress: (callback) => {
+        ipcRenderer.removeAllListeners('fingerprint-progress');
+        ipcRenderer.on('fingerprint-progress', (event, data) => callback(data));
+    },
+    removeFingerprintProgressListener: () => {
+        ipcRenderer.removeAllListeners('fingerprint-progress');
+    },
+    analyzeImages: (imagePaths, forceReloadLabels = false) =>
+        ipcRenderer.invoke('analyze-images', imagePaths, forceReloadLabels),
+    cancelAnalysis: () => ipcRenderer.invoke('cancel-analysis'),
+    encodeTextQuery: (query) => ipcRenderer.invoke('encode-text-query', query),
+
+    // Thumbnail fallback data URL
     getImageData: (imagePath) => ipcRenderer.invoke('get-image-data', imagePath),
-    
-    // Select folder dialog
+
+    // Folder dialog
     selectFolder: () => ipcRenderer.invoke('select-folder'),
-    
-    // Listen for analysis progress updates
+
+    // Analysis event listeners
     onAnalysisProgress: (callback) => {
+        ipcRenderer.removeAllListeners('analysis-progress');
         ipcRenderer.on('analysis-progress', (event, data) => callback(data));
     },
-    
-    // Remove analysis progress listener
-    removeAnalysisProgressListener: () => {
-        ipcRenderer.removeAllListeners('analysis-progress');
+    onAnalysisCheckpoint: (callback) => {
+        ipcRenderer.removeAllListeners('analysis-checkpoint');
+        ipcRenderer.on('analysis-checkpoint', (event, data) => callback(data));
     },
-    
-    // Listen for model system info
     onModelSystemInfo: (callback) => {
+        ipcRenderer.removeAllListeners('model-system-info');
         ipcRenderer.on('model-system-info', (event, data) => callback(data));
     },
-    
-    // Listen for model download progress
     onModelDownloadProgress: (callback) => {
+        ipcRenderer.removeAllListeners('model-download-progress');
         ipcRenderer.on('model-download-progress', (event, data) => callback(data));
     },
-    
-    // Listen for model download complete
     onModelDownloadComplete: (callback) => {
+        ipcRenderer.removeAllListeners('model-download-complete');
         ipcRenderer.on('model-download-complete', (event, data) => callback(data));
     },
+    removeAnalysisProgressListener: () => {
+        ipcRenderer.removeAllListeners('analysis-progress');
+        ipcRenderer.removeAllListeners('analysis-checkpoint');
+        ipcRenderer.removeAllListeners('model-system-info');
+        ipcRenderer.removeAllListeners('model-download-progress');
+        ipcRenderer.removeAllListeners('model-download-complete');
+    },
 
-    // Clipboard operations
+    // Window fullscreen control
+    toggleFullscreen: () => ipcRenderer.invoke('toggle-fullscreen'),
+    getFullscreen: () => ipcRenderer.invoke('get-fullscreen'),
+    onFullscreenChanged: (callback) => {
+        ipcRenderer.removeAllListeners('fullscreen-changed');
+        ipcRenderer.on('fullscreen-changed', (event, data) => callback(data));
+    },
+
+    // Clipboard, export, trash & OS integration
     copyToClipboard: (imagePath) => ipcRenderer.invoke('copy-to-clipboard', imagePath),
-    
-    // File operations
     saveImage: (sourcePath) => ipcRenderer.invoke('save-image', sourcePath),
+    trashFiles: (filePaths) => ipcRenderer.invoke('trash-files', filePaths),
+    exportFiles: (filePaths) => ipcRenderer.invoke('export-files', filePaths),
+    exportContactSheet: (options) => ipcRenderer.invoke('export-contact-sheet', options),
     openInFolder: (filePath) => ipcRenderer.invoke('open-in-folder', filePath),
     openExternal: (url) => ipcRenderer.invoke('open-external', url)
 });
-
-console.log('Preload script loaded - Electron API bridge ready');

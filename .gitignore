@@ -12,6 +12,10 @@ Thumbs.db
 # Generated Data
 server/database.json
 server/db_lib_*.json
+server/db_lib_*.vec
+server/*.meta.json
+server/*.collections.json
+server/*.vec
 server/libraries.json
 
 # AI Models (downloaded at runtime)

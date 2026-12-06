@@ -3,135 +3,311 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ImageVector - Desktop</title>
+    <title>VectorVision</title>
     <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/style.css?v=dual_sidebar">
+    <link rel="stylesheet" href="css/style.css?v=2">
 </head>
 <body>
     <div id="app">
-        <!-- LEFT SIDEBAR (Navigation & View) -->
-        <div id="sidebar-left" class="sidebar">
+        <!-- LEFT SIDEBAR (Navigation, Filters & Sorting) -->
+        <aside id="sidebar-left" class="sidebar">
             <div class="sidebar-header">
-                <h1 class="app-title">VECTOR VISION</h1>
+                <div class="brand-lockup">
+                    <h1 class="app-title">VECTOR VISION</h1>
+                    <span class="version-pill">v0.9</span>
+                </div>
             </div>
 
             <div class="sidebar-scroll-area">
                 <!-- LIBRARY MANAGER -->
                 <div class="sidebar-section">
-                    <div class="section-label" onclick="toggleSidebarSection('libraries-content')">
-                        LIBRARY MANAGER <span class="chevron">▼</span>
+                    <div class="section-label collapsible" onclick="toggleSidebarSection('libraries-content')">
+                        <span>LIBRARY</span>
+                        <span class="chevron">▾</span>
                     </div>
                     <div id="libraries-content" class="section-content">
                         <div id="current-library-display"></div>
-                        <button onclick="showLibrarySelection()" class="primary-btn compact">Open Library</button>
+                        <div class="btn-row">
+                            <button onclick="showLibrarySelection()" class="primary-btn compact">Open / Switch</button>
+                            <button id="watch-toggle-btn" onclick="toggleFolderWatch()" class="secondary-btn compact" style="flex:0 0 auto;" title="Watch folder for new or deleted files">Watch: OFF</button>
+                        </div>
                     </div>
                 </div>
 
-                <!-- DISPLAY -->
+                <!-- DISPLAY & LAYOUT -->
                 <div class="sidebar-section">
-                    <div class="section-label">DISPLAY MODE</div>
-                    <div class="section-content">
-                        <div class="radio-group-vertical">
-                            <button onclick="setViewMode(false)" id="view-2d" class="radio-btn active">2D Flat View</button>
-                            <button onclick="setViewMode(true)" id="view-3d" class="radio-btn">3D Space View</button>
+                    <div class="section-label collapsible" onclick="toggleSidebarSection('display-content')">
+                        <span>DISPLAY</span>
+                        <span class="chevron">▾</span>
+                    </div>
+                    <div id="display-content" class="section-content">
+                        <div class="segmented-control">
+                            <button onclick="setViewMode(false)" id="view-2d" class="seg-btn active">2D Flat</button>
+                            <button onclick="setViewMode(true)" id="view-3d" class="seg-btn">3D Space</button>
                         </div>
-                        
-                        <div id="view-presets" style="display:none;">
-                            <button id="auto-move-toggle" onclick="toggleAutoMove()" class="secondary-btn compact" style="width:100%; margin-bottom:4px;">Auto Drift: ON</button>
-                            <button onclick="changeDriftDirection()" class="secondary-btn compact" style="width:100%">Change Drift Direction</button>
+
+                        <div class="control-inline">
+                            <span class="micro-label">TILE SIZE</span>
+                            <input type="range" id="tile-size-slider" min="48" max="140" step="4" value="84">
+                            <span id="tile-size-value" class="mono-val">84</span>
+                        </div>
+
+                        <div class="control-inline">
+                            <span class="micro-label">FRAME</span>
+                            <div class="segmented-control mini">
+                                <button onclick="setCropMode('contain')" id="crop-contain" class="seg-btn active">Fit</button>
+                                <button onclick="setCropMode('cover')" id="crop-cover" class="seg-btn">Square</button>
+                            </div>
+                        </div>
+
+                        <div class="control-inline" title="Optical Depth of Field blur on out-of-focus images">
+                            <span class="micro-label">DOF BLUR</span>
+                            <input type="range" id="dof-slider" min="0" max="100" step="5" value="45">
+                            <span id="dof-value" class="mono-val">45%</span>
+                        </div>
+
+                        <div class="btn-row">
+                            <button id="data-overlay-toggle" onclick="toggleDataOverlay()" class="secondary-btn compact" title="Show sleek live metadata overlay on canvas [O]">Overlay: OFF</button>
+                            <button id="fullscreen-toggle-btn" onclick="toggleFullscreenMode()" class="secondary-btn compact" title="Toggle native fullscreen [F11]">Fullscreen</button>
+                        </div>
+
+                        <div id="view-presets" class="sub-panel" style="display:none;">
+                            <div class="control-inline">
+                                <span class="micro-label">3D DEPTH</span>
+                                <input type="range" id="z-scale-slider" min="0.2" max="2.5" step="0.1" value="1">
+                                <span id="z-scale-value" class="mono-val">1.0×</span>
+                            </div>
+                            <div class="control-inline">
+                                <span class="micro-label">3D FOG</span>
+                                <input type="range" id="fog-slider" min="0" max="100" step="5" value="45">
+                                <span id="fog-value" class="mono-val">45%</span>
+                            </div>
+                            <div class="btn-row">
+                                <button id="auto-move-toggle" onclick="toggleAutoMove()" class="secondary-btn compact" title="Toggle gentle 3D camera orbit">Orbit: OFF</button>
+                                <button onclick="changeDriftDirection()" class="secondary-btn compact" title="Randomize orbit direction">Dir</button>
+                                <button onclick="reset3DView()" class="secondary-btn compact" title="Reset 3D camera">Reset</button>
+                            </div>
+                        </div>
+
+                        <div class="sub-panel">
+                            <div class="btn-row">
+                                <button id="discovery-toggle-btn" onclick="toggleDiscoveryMode()" class="secondary-btn compact" title="Fly from image to image along semantic context [D]">▶ Discovery Mode</button>
+                                <button id="discovery-next-btn" onclick="discoveryNextHop()" class="secondary-btn compact" style="flex:0 0 auto; display:none;" title="Jump to next image [→]">Next ›</button>
+                            </div>
+                            <div id="discovery-controls" style="display:none; flex-direction: column; gap: 6px;">
+                                <div class="control-inline">
+                                    <span class="micro-label">PACE</span>
+                                    <div class="segmented-control mini">
+                                        <button onclick="setDiscoveryPace('slow')" id="pace-slow" class="seg-btn">Slow</button>
+                                        <button onclick="setDiscoveryPace('normal')" id="pace-normal" class="seg-btn active">Med</button>
+                                        <button onclick="setDiscoveryPace('fast')" id="pace-fast" class="seg-btn">Fast</button>
+                                    </div>
+                                </div>
+                                <div class="control-inline" title="Dim background images during Discovery Mode">
+                                    <span class="micro-label">DIM BG</span>
+                                    <input type="range" id="discovery-dim-slider" min="0" max="95" step="5" value="82">
+                                    <span id="discovery-dim-value" class="mono-val">82%</span>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- FILTER -->
-                <div class="sidebar-section" style="border-bottom: none;">
-                    <div class="section-label">SEARCH & FILTER</div>
-                    <div class="section-content">
-                        <div class="section-label" style="font-size: 0.7rem; opacity: 0.6; margin-bottom: 5px;">MEDIA TYPE</div>
-                        <div class="radio-group-horizontal" style="margin-bottom: 10px;">
-                            <button onclick="filterByMediaType('all')" id="media-all" class="radio-btn active">All</button>
-                            <button onclick="filterByMediaType('video')" id="media-video" class="radio-btn">Video</button>
-                            <button onclick="filterByMediaType('static')" id="media-static" class="radio-btn">Static</button>
-                        </div>
-                        
-                <div class="input-group">
-                    <input type="text" id="search-input" placeholder="Search tags...">
-                    <button onclick="searchImages()" class="icon-btn">→</button>
-                    <button onclick="clearAll()" class="icon-btn">✕</button>
-                </div>
-                
-                <div id="score-filter-section" style="margin-top: 10px;">
-                    <div class="section-label" style="font-size: 0.7rem; opacity: 0.6; margin-bottom: 5px;">AESTHETIC SCORE</div>
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <input type="range" id="score-slider" min="0" max="10" step="0.5" value="0" style="flex: 1;">
-                        <span id="score-value" style="font-family: 'Roboto Mono', monospace; font-size: 0.75rem; min-width: 50px;">0+</span>
-                    </div>
-                </div>
-                
-                <div id="color-filter-section" style="margin-top: 10px; display: none;">
-                            <div class="section-label" style="font-size: 0.7rem; opacity: 0.6; margin-bottom: 5px;">TOP COLORS</div>
-                            <div id="color-palette" class="palette-container" style="flex-wrap: wrap;"></div>
-                        </div>
-
-                        <div id="library-wordcloud-section" style="padding: 0; border: none; margin-top: 10px;">
-                            <div id="library-wordcloud" class="library-wordcloud"></div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- SORT -->
+                <!-- SORTING -->
                 <div class="sidebar-section">
-                    <div class="section-label">SORTING</div>
-                    <div class="section-content">
-                        <div class="radio-group-vertical">
-                            <button onclick="setSorting('semantic')" id="sort-semantic" class="radio-btn active">Semantic (AI)</button>
-                            <button onclick="setSorting('similarity')" id="sort-similarity" class="radio-btn">Similarity Sort</button>
-                            <button onclick="setSorting('vibe')" id="sort-vibe" class="radio-btn">Vibe Gradient</button>
-                            <button onclick="setSorting('color')" id="sort-color" class="radio-btn">Color Spectrum</button>
+                    <div class="section-label collapsible" onclick="toggleSidebarSection('sorting-content')">
+                        <span>SORTING</span>
+                        <span class="chevron">▾</span>
+                    </div>
+                    <div id="sorting-content" class="section-content">
+                        <div class="radio-group-grid">
+                            <button onclick="setSorting('semantic')" id="sort-semantic" class="radio-btn active">Semantic</button>
+                            <button onclick="setSorting('similarity')" id="sort-similarity" class="radio-btn">Similarity</button>
+                            <button onclick="setSorting('vibe')" id="sort-vibe" class="radio-btn">Vibe Grad</button>
+                            <button onclick="setSorting('color')" id="sort-color" class="radio-btn">Color</button>
                             <button onclick="setSorting('lightness')" id="sort-lightness" class="radio-btn">Lightness</button>
-                            <button onclick="setSorting('grid')" id="sort-grid" class="radio-btn">Grid (Date)</button>
+                            <button onclick="setSorting('grid')" id="sort-grid" class="radio-btn">Date Grid</button>
                         </div>
-                        <div id="similarity-info" style="display:none; font-size:0.65rem; opacity:0.6; margin-top:8px; padding:8px; background:rgba(255,255,255,0.05); border-radius:4px;">
-                            <div id="similarity-ref-name">No reference selected</div>
-                            <button onclick="clearSimilarityReference()" class="secondary-btn compact" style="margin-top:4px; width:100%;">Clear Reference</button>
+
+                        <div id="semantic-layout-control" class="control-inline">
+                            <span class="micro-label">MAP</span>
+                            <div class="segmented-control mini">
+                                <button onclick="setSemanticLayout('som')" id="layout-som" class="seg-btn active" title="Uniform Self-Organizing Map grid">SOM Grid</button>
+                                <button onclick="setSemanticLayout('umap')" id="layout-umap" class="seg-btn" title="Organic density-based UMAP clusters">UMAP Islands</button>
+                            </div>
                         </div>
-                        <div id="vibe-info" style="display:none; font-size:0.65rem; opacity:0.6; margin-top:8px; padding:8px; background:rgba(255,255,255,0.05); border-radius:4px;">
-                            <div id="vibe-anchor-start">Start: None</div>
-                            <div id="vibe-anchor-end" style="margin-top:4px;">End: None</div>
-                            <button onclick="clearVibeAnchors()" class="secondary-btn compact" style="margin-top:4px; width:100%;">Clear Anchors</button>
+
+                        <button onclick="openDuplicatesModal()" class="secondary-btn compact" style="width:100%;" title="Find near-duplicate images using DINOv2">Find Near-Duplicates</button>
+
+                        <div id="similarity-info" class="mode-info-card" style="display:none;">
+                            <div class="mode-info-row">
+                                <span class="micro-label">ENGINE</span>
+                                <div class="segmented-control mini">
+                                    <button onclick="setSimilarityEngine('hybrid')" id="sim-engine-hybrid" class="seg-btn active" title="SigLIP + DINOv2 combined">Hybrid</button>
+                                    <button onclick="setSimilarityEngine('semantic')" id="sim-engine-semantic" class="seg-btn" title="SigLIP conceptual similarity">Concept</button>
+                                    <button onclick="setSimilarityEngine('visual')" id="sim-engine-visual" class="seg-btn" title="DINOv2 visual texture & style">Visual</button>
+                                </div>
+                            </div>
+                            <div id="similarity-ref-name" class="mode-info-text">Right-click an image to set reference</div>
+                            <button onclick="clearSimilarityReference()" class="secondary-btn compact" style="width:100%;">Clear Reference</button>
+                        </div>
+
+                        <div id="vibe-info" class="mode-info-card" style="display:none;">
+                            <div id="vibe-anchor-start" class="mode-info-text">A: None (Right-click → Vibe A)</div>
+                            <div id="vibe-anchor-end" class="mode-info-text">B: None (Right-click → Vibe B)</div>
+                            <button onclick="clearVibeAnchors()" class="secondary-btn compact" style="width:100%; margin-top: 4px;">Clear Anchors</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- COLLECTIONS & FAVORITES -->
+                <div class="sidebar-section">
+                    <div class="section-label">
+                        <span>COLLECTIONS</span>
+                        <button onclick="promptCreateCollection()" class="text-action-btn" title="Create new moodboard/collection">+ NEW</button>
+                    </div>
+                    <div id="collections-list" class="collections-list"></div>
+                </div>
+
+                <!-- SEARCH & FILTER -->
+                <div class="sidebar-section" style="border-bottom: none;">
+                    <div class="section-label">
+                        <span>SEARCH &amp; FILTER</span>
+                        <button id="clear-filters-inline" onclick="clearAll()" class="text-action-btn" style="display:none;">RESET</button>
+                    </div>
+                    <div class="section-content">
+                        <div class="control-inline" title="Filter same-content images with different resolutions/sizes">
+                            <span class="micro-label">DEDUP</span>
+                            <div class="segmented-control mini">
+                                <button onclick="setDedupFilter('all')" id="dedup-all" class="seg-btn active" title="Show all files">All</button>
+                                <button onclick="setDedupFilter('unique')" id="dedup-unique" class="seg-btn" title="Hide smaller copies with identical content (keep highest resolution)">Unique</button>
+                                <button onclick="setDedupFilter('diffsize')" id="dedup-diffsize" class="seg-btn" title="Show only same-content images with different sizes">Diff Size</button>
+                            </div>
+                        </div>
+
+                        <div class="segmented-control mini">
+                            <button onclick="setSearchMode('tags')" id="search-mode-tags" class="seg-btn active" title="Filter by tags & filenames">Tags / File</button>
+                            <button onclick="setSearchMode('ai')" id="search-mode-ai" class="seg-btn" title="Zero-shot natural language search via SigLIP">AI Prompt</button>
+                        </div>
+                        <div class="input-group">
+                            <input type="text" id="search-input" placeholder="Search tags, filenames... [/]" autocomplete="off">
+                            <button onclick="searchImages()" class="icon-btn" title="Apply search">→</button>
+                            <button onclick="clearSearchInput()" class="icon-btn" title="Clear search">✕</button>
+                        </div>
+
+                        <div class="segmented-control" style="margin-top: 2px;">
+                            <button onclick="filterByMediaType('all')" id="media-all" class="seg-btn active">All</button>
+                            <button onclick="filterByMediaType('static')" id="media-static" class="seg-btn">Static</button>
+                            <button onclick="filterByMediaType('video')" id="media-video" class="seg-btn">Video</button>
+                        </div>
+
+                        <div id="score-filter-section" class="control-inline" style="margin-top: 4px;">
+                            <span class="micro-label">SCORE</span>
+                            <input type="range" id="score-slider" min="0" max="10" step="0.5" value="0">
+                            <span id="score-value" class="mono-val">All</span>
+                        </div>
+
+                        <div id="color-filter-section" style="margin-top: 6px; display: none;">
+                            <div class="micro-label" style="margin-bottom: 5px;">TOP COLORS</div>
+                            <div id="color-palette" class="color-swatch-grid"></div>
+                        </div>
+
+                        <div id="library-wordcloud-section" style="display: none;">
+                            <div class="micro-label" style="margin-bottom: 5px;">TOP TAGS</div>
+                            <div id="library-wordcloud" class="library-wordcloud"></div>
                         </div>
                     </div>
                 </div>
             </div>
 
             <div class="sidebar-footer">
-                <button onclick="openHelp()" class="secondary-btn" style="width: 100%; justify-content: center; display: flex;">Help & About</button>
+                <button onclick="openHelp()" class="secondary-btn compact" title="Help & Shortcuts [?]">Help</button>
+                <button onclick="toggleUI()" id="sidebar-hide-btn" class="secondary-btn compact" title="Clean Mode [H]">Hide UI</button>
             </div>
-        </div>
+        </aside>
 
-        <!-- MAIN VIEW -->
-        <div id="main">
-            <!-- Canvas must be separate from map-container to avoid transform issues -->
-            <canvas id="render-canvas" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10;"></canvas>
-            
-            <div id="map-container">
+        <!-- MAIN CANVAS VIEWPORT -->
+        <main id="main">
+            <canvas id="render-canvas"></canvas>
+
+            <!-- Top-right minimal telemetry -->
+            <div id="hud-telemetry">
+                <span id="count-info">0 IMG</span>
+                <span class="hud-sep">·</span>
+                <span id="zoom-info">100%</span>
+                <span class="hud-sep">·</span>
+                <span id="fps-counter">-- FPS</span>
             </div>
-            
+
+            <!-- Active typographic tag display -->
             <div id="active-tag-display">
                 <span id="active-tag-text"></span>
-                <div id="active-tag-close" onclick="clearAll()">✕</div>
+                <button id="active-tag-close" onclick="clearAll()" title="Clear filter [ESC]">✕</button>
             </div>
-            
-            <div id="fps-counter">FPS: --</div>
-            <div id="zoom-info">100%</div>
 
-            <!-- Loading Overlay -->
+            <!-- Relevant Data Overlay (Gallery / Exhibition HUD) -->
+            <div id="data-overlay" class="data-overlay" style="display: none;">
+                <div class="data-overlay-top">
+                    <span id="data-overlay-context" class="data-overlay-context"></span>
+                    <span id="data-overlay-score" class="data-overlay-score"></span>
+                </div>
+                <div id="data-overlay-title" class="data-overlay-title"></div>
+                <div id="data-overlay-sub" class="data-overlay-sub"></div>
+                <div id="data-overlay-tags" class="data-overlay-tags"></div>
+                <div id="data-overlay-palette" class="data-overlay-palette"></div>
+            </div>
+
+            <!-- Empty filter / empty library state -->
+            <div id="empty-state" style="display: none;">
+                <div class="empty-state-box">
+                    <div id="empty-state-title" class="empty-state-title">NO MATCHING IMAGES</div>
+                    <div id="empty-state-sub" class="empty-state-sub">Adjust your filters or search query to see results.</div>
+                    <button id="empty-state-btn" onclick="clearAll()" class="primary-btn compact" style="width: auto; padding: 8px 18px;">Clear All Filters</button>
+                </div>
+            </div>
+
+            <!-- Multi-Select Floating Batch Action Bar -->
+            <div id="selection-bar" style="display: none;">
+                <span id="selection-count" class="selection-count">0 SELECTED</span>
+                <span class="hud-divider"></span>
+                <button onclick="batchFavoriteSelected()" class="hud-btn hud-btn-wide" title="Toggle Favorites">★ FAV</button>
+                <button onclick="promptAddSelectedToCollection()" class="hud-btn hud-btn-wide" title="Add to Collection">+ BOARD</button>
+                <button onclick="batchExportFiles()" class="hud-btn hud-btn-wide" title="Copy selected files to a folder">EXPORT</button>
+                <button onclick="batchExportContactSheet()" class="hud-btn hud-btn-wide" title="Export high-res PNG Contact Sheet">SHEET</button>
+                <button onclick="batchTrashSelected()" class="hud-btn hud-btn-wide danger-text" title="Move selected files to Trash">TRASH</button>
+                <span class="hud-divider"></span>
+                <button onclick="clearMultiSelection()" class="hud-btn" title="Clear Selection [ESC]">✕</button>
+            </div>
+
+            <!-- Floating bottom-center minimal studio toolbar -->
+            <div id="canvas-hud">
+                <button onclick="zoomOut()" class="hud-btn" title="Zoom Out [-]">−</button>
+                <button onclick="centerMap()" class="hud-btn hud-btn-wide" title="Fit to View [F]">FIT</button>
+                <button onclick="zoomIn()" class="hud-btn" title="Zoom In [+]">+</button>
+                <span class="hud-divider"></span>
+                <button onclick="toggleView()" id="hud-mode-btn" class="hud-btn hud-btn-wide" title="Toggle 2D / 3D [V]">2D</button>
+                <span class="hud-divider"></span>
+                <button onclick="toggleDiscoveryMode()" id="hud-discover-btn" class="hud-btn hud-btn-wide" title="Discovery Context Flight [D]">▶ DISCOVER</button>
+                <button onclick="discoveryNextHop()" id="hud-discover-next" class="hud-btn" style="display:none;" title="Skip to Next Image [→]">›</button>
+                <span class="hud-divider"></span>
+                <button onclick="toggleDataOverlay()" id="hud-overlay-btn" class="hud-btn hud-btn-wide" title="Toggle Data Overlay [O]">INFO</button>
+                <button onclick="toggleFullscreenMode()" id="hud-fullscreen-btn" class="hud-btn" title="Fullscreen [F11]">⛶</button>
+                <span id="hud-hint" class="hud-hint" style="display:none;"></span>
+            </div>
+
+            <!-- Toast notifications -->
+            <div id="toast-container" aria-live="polite"></div>
+
+            <!-- Clean-mode floating restore button -->
+            <button id="floating-show-ui" onclick="toggleUI()" title="Restore Interface [H]">SHOW UI</button>
+
+            <!-- Loading / Analysis Overlay -->
             <div id="loading-overlay" style="display: none;">
                 <div class="loading-content">
                     <div class="loader"></div>
-                    <div id="status" class="status-text">Ready</div>
+                    <div id="status" class="status-text">INITIALIZING</div>
                     <div id="status-description" class="status-description">Preparing to process images...</div>
-                    <div id="model-system-status" style="font-family: 'Roboto Mono', monospace; font-size: 0.7rem; color: #ffaa00; opacity: 0.8; text-transform: uppercase; font-weight: 700; letter-spacing: 0.5px; margin-top: 10px; display: none;">LOADING...</div>
+                    <div id="model-system-status" class="model-badge" style="display: none;">LOADING...</div>
                     <div id="status-progress">
                         <div class="progress-bar-container">
                             <div class="progress-bar" id="progress-bar"></div>
@@ -139,70 +315,139 @@
                         <div class="progress-details">
                             <div class="progress-text" id="progress-percentage">0%</div>
                             <div class="stats-compact">
-                                <span id="stat-processed">0</span> / <span id="stat-total">0</span> 
+                                <span id="stat-processed">0</span> / <span id="stat-total">0</span>
                                 <span class="stat-separator">|</span>
                                 <span id="stat-speed">0/s</span>
                                 <span class="stat-separator">|</span>
-                                <span>ETA: <span id="stat-eta">--</span></span>
+                                <span>ETA <span id="stat-eta">--</span></span>
                             </div>
                         </div>
                     </div>
                     <div id="detected-tags" class="detected-tags"></div>
+                    <button id="cancel-analysis-btn" onclick="cancelActiveAnalysis()" class="secondary-btn compact" style="display:none; margin-top: 14px; width: 100%;">Cancel &amp; Keep Progress</button>
                 </div>
             </div>
-        </div>
+        </main>
 
         <!-- RIGHT SIDEBAR (Inspector) -->
-        <div id="sidebar-right" class="sidebar">
-            <!-- PREVIEW -->
-            <div class="sidebar-section">
-                <div class="section-label">PREVIEW</div>
-                <div id="preview-container">
-                    <img id="preview-img" style="max-width: 100%; max-height: 100%; display: none; object-fit: contain;">
-                    <span id="preview-placeholder" style="opacity: 0.3; font-size: 0.7rem; font-family: monospace;">Hover image</span>
+        <aside id="sidebar-right" class="sidebar">
+            <div class="sidebar-header">
+                <span class="inspector-title">INSPECTOR</span>
+                <div class="inspector-status-group">
+                    <span id="inspector-mode-badge" class="mode-badge">HOVER</span>
+                    <button id="inspector-unpin-btn" onclick="unpinSelection()" class="text-action-btn" style="display:none;" title="Unpin [ESC]">UNPIN ✕</button>
                 </div>
-            </div>
-
-            <!-- INFO -->
-            <div class="sidebar-section">
-                <div class="section-label">INFO</div>
-                <div id="semantic-info" class="info-content">Hover over an image to see details...</div>
             </div>
 
             <div class="sidebar-scroll-area">
-            </div>
+                <!-- PREVIEW -->
+                <div class="sidebar-section">
+                    <div id="preview-container">
+                        <img id="preview-img" alt="Preview" style="display: none;">
+                        <video id="preview-video" muted loop playsinline style="display: none;"></video>
+                        <div id="preview-placeholder">
+                            <span>HOVER OR CLICK IMAGE</span>
+                        </div>
+                    </div>
+                </div>
 
-        </div>
+                <!-- QUICK ACTIONS (Visible when inspecting) -->
+                <div id="inspector-actions" class="sidebar-section" style="display: none;">
+                    <div class="inspector-action-grid">
+                        <button id="inspector-fav-btn" onclick="inspectorAction('favorite')" class="action-chip" title="Toggle Favorite">★ Fav</button>
+                        <button onclick="inspectorAction('lightbox')" class="action-chip" title="Open Lightbox [Space]">Lightbox</button>
+                        <button onclick="inspectorAction('similar')" class="action-chip" title="Sort by similarity">Similar</button>
+                        <button onclick="inspectorAction('vibe-a')" class="action-chip" title="Set Vibe Start Anchor">Vibe A</button>
+                        <button onclick="inspectorAction('vibe-b')" class="action-chip" title="Set Vibe End Anchor">Vibe B</button>
+                        <button onclick="inspectorAction('folder')" class="action-chip" title="Reveal in file explorer">Folder</button>
+                    </div>
+                </div>
+
+                <!-- METADATA, SCORE, TAGS, PALETTE -->
+                <div class="sidebar-section" style="border-bottom: none;">
+                    <div id="semantic-info" class="info-content">
+                        <div class="inspector-empty-hint">
+                            Hover any image to inspect.<br>
+                            Click to pin and interact with tags, colors, and neighbors.<br>
+                            Shift+Hover to highlight visual matches.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- NEAREST NEIGHBORS MINI-GRID (Visible when pinned) -->
+                <div id="inspector-neighbors-section" class="sidebar-section" style="display: none;">
+                    <div class="section-label">
+                        <span>NEAREST NEIGHBORS</span>
+                        <span id="inspector-neighbors-engine" class="micro-muted">HYBRID</span>
+                    </div>
+                    <div id="inspector-neighbors-grid" class="neighbors-grid"></div>
+                </div>
+            </div>
+        </aside>
+    </div>
+
+    <!-- Custom Canvas Context Menu -->
+    <div id="context-menu" class="context-menu" style="display: none;">
+        <button onclick="contextMenuAction('lightbox')">Open in Lightbox <span class="kbd">Space</span></button>
+        <button onclick="contextMenuAction('focus')">Focus on Canvas</button>
+        <button onclick="contextMenuAction('favorite')">Toggle Favorite <span class="kbd">★</span></button>
+        <button onclick="contextMenuAction('add-collection')">Add to Collection…</button>
+        <div class="context-sep"></div>
+        <button onclick="contextMenuAction('similar')">Find Similar (Solar Sort)</button>
+        <button onclick="contextMenuAction('vibe-a')">Set Vibe Start [A]</button>
+        <button onclick="contextMenuAction('vibe-b')">Set Vibe End [B]</button>
+        <div class="context-sep"></div>
+        <button onclick="contextMenuAction('copy')">Copy Image</button>
+        <button onclick="contextMenuAction('save')">Save Copy…</button>
+        <button onclick="contextMenuAction('folder')">Reveal in Folder</button>
+        <div class="context-sep"></div>
+        <button onclick="contextMenuAction('trash')" class="danger-text">Move to Trash</button>
     </div>
 
     <!-- Lightbox -->
-    <button id="bottom-ui-toggle" onclick="toggleUI()">HIDE UI</button>
-
-    <div id="lightbox">
-        <img id="lightbox-img" style="display: none;">
-        <video id="lightbox-video" controls style="display: none; max-width: 95%; max-height: 85vh;"></video>
-        <div class="lightbox-controls">
-            <button class="lightbox-btn" onclick="copyLightboxImage()" title="Copy to Clipboard">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>
-            </button>
-            <button class="lightbox-btn" onclick="saveLightboxImage()" title="Save Image">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
-            </button>
-            <button class="lightbox-btn" onclick="openLightboxFolder()" title="Open in Folder">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
-            </button>
+    <div id="lightbox" style="display: none;">
+        <button class="lightbox-nav lightbox-prev" onclick="event.stopPropagation(); navigateLightbox(-1)" title="Previous [←]">‹</button>
+        <div class="lightbox-stage" onclick="event.stopPropagation()">
+            <img id="lightbox-img" alt="Full resolution view" style="display: none;">
+            <video id="lightbox-video" controls loop style="display: none;"></video>
         </div>
-        <div class="lightbox-close" onclick="document.getElementById('lightbox').style.display='none'">&times;</div>
+        <button class="lightbox-nav lightbox-next" onclick="event.stopPropagation(); navigateLightbox(1)" title="Next [→]">›</button>
+
+        <div class="lightbox-bar" onclick="event.stopPropagation()">
+            <div class="lightbox-meta">
+                <span id="lightbox-counter" class="lightbox-counter">1 / 1</span>
+                <span id="lightbox-filename" class="lightbox-filename"></span>
+            </div>
+            <div class="lightbox-controls">
+                <button class="lightbox-btn" onclick="findSimilarFromLightbox()" title="Find Similar [S]">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8zm0-12a4 4 0 1 0 4 4 4 4 0 0 0-4-4z"/></svg>
+                </button>
+                <button class="lightbox-btn" onclick="copyLightboxImage()" title="Copy to Clipboard [C]">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>
+                </button>
+                <button class="lightbox-btn" onclick="saveLightboxImage()" title="Save Copy">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+                </button>
+                <button class="lightbox-btn" onclick="openLightboxFolder()" title="Reveal in Folder">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
+                </button>
+            </div>
+        </div>
+        <button class="lightbox-close" onclick="closeLightbox()" title="Close [ESC]">✕</button>
     </div>
 
     <!-- Library Name Modal -->
-    <div id="library-modal" style="display: none;">
+    <div id="library-modal" class="modal-backdrop" style="display: none;">
         <div class="modal-content">
-            <h3>Library Name</h3>
+            <h3 id="library-modal-title">Library Settings</h3>
             <input type="text" id="library-name-input" placeholder="Enter library name...">
-            <label class="checkbox-container" style="margin-top: 10px;">
+            <label class="checkbox-container" style="margin-bottom: 10px;">
                 <input type="checkbox" id="library-recursive-checkbox">
-                <span>Include subfolders</span>
+                <span>Include subfolders (recursive scan)</span>
+            </label>
+            <label class="checkbox-container" style="margin-bottom: 18px;" title="Fast pre-scan perceptual hash: skips smaller-resolution copies of identical images before ML analysis">
+                <input type="checkbox" id="library-skip-dupes-checkbox">
+                <span>Skip smaller same-content duplicates on scan</span>
             </label>
             <div class="modal-buttons">
                 <button onclick="confirmLibraryName()" class="primary-btn">Save</button>
@@ -211,162 +456,150 @@
         </div>
     </div>
 
-    <!-- Library Selection Modal (Startup) -->
-    <div id="library-selection-modal" style="display: none;">
+    <!-- Library Selection Modal -->
+    <div id="library-selection-modal" class="modal-backdrop" style="display: none;">
         <div class="modal-content selection-modal-content">
-            <h3>Select Library</h3>
+            <div class="modal-header-row">
+                <h3>Libraries</h3>
+                <button id="close-selection-modal-btn" onclick="closeLibrarySelection()" class="icon-close-btn" style="display:none;" title="Close">✕</button>
+            </div>
             <div class="selection-scroll-area">
-                <div id="selection-libraries-list" class="selection-list">
-                    <!-- Populated by JS -->
-                </div>
+                <div id="selection-libraries-list" class="selection-list"></div>
             </div>
             <div class="modal-buttons vertical-buttons">
-                <button id="load-library-btn" onclick="loadSelectedLibrary()" class="primary-btn" disabled>LOAD LIBRARY</button>
-                <button onclick="createNewLibrary(true)" class="secondary-btn">Add / Create Library</button>
+                <button id="load-library-btn" onclick="loadSelectedLibrary()" class="primary-btn" disabled>LOAD SELECTED LIBRARY</button>
+                <button onclick="createNewLibrary(true)" class="secondary-btn">+ Add Folder as Library</button>
             </div>
         </div>
     </div>
 
     <!-- Custom Confirm Dialog -->
-    <div id="confirm-modal" style="display: none;">
+    <div id="confirm-modal" class="modal-backdrop" style="display: none;">
         <div class="modal-content confirm-modal">
             <h3 id="confirm-title">Confirm Action</h3>
             <p id="confirm-message"></p>
             <div class="modal-buttons">
-                <button id="confirm-ok-btn" class="primary-btn">OK</button>
+                <button id="confirm-ok-btn" class="primary-btn">Confirm</button>
                 <button id="confirm-cancel-btn" class="secondary-btn">Cancel</button>
             </div>
         </div>
     </div>
 
-    <!-- Start Popup -->
-    <div id="start-popup" style="display: none;">
+    <!-- Collection Create / Assign Modal -->
+    <div id="collection-modal" class="modal-backdrop" style="display: none;">
+        <div class="modal-content" style="width: 420px;">
+            <div class="modal-header-row">
+                <h3 id="collection-modal-title">New Collection</h3>
+                <button onclick="closeCollectionModal()" class="icon-close-btn" title="Close">✕</button>
+            </div>
+            <div id="collection-existing-list" class="collection-pick-list" style="display: none;"></div>
+            <input type="text" id="collection-name-input" placeholder="Collection name (e.g. Editorial Brutalism)...">
+            <div class="modal-buttons">
+                <button onclick="confirmCollectionModal()" class="primary-btn">Save</button>
+                <button onclick="closeCollectionModal()" class="secondary-btn">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Near-Duplicates Modal -->
+    <div id="duplicates-modal" class="modal-backdrop" style="display: none;">
+        <div class="modal-content duplicates-modal-content">
+            <div class="modal-header-row">
+                <h3>Near-Duplicate Finder</h3>
+                <button onclick="closeDuplicatesModal()" class="icon-close-btn" title="Close">✕</button>
+            </div>
+            <div class="dup-toolbar">
+                <div class="segmented-control mini" style="flex: 0 0 240px;">
+                    <button onclick="setDupScanMode('diffsize')" id="dup-mode-diffsize" class="seg-btn active" title="Identical content, different resolution/size (dHash)">Same · Diff Size</button>
+                    <button onclick="setDupScanMode('visual')" id="dup-mode-visual" class="seg-btn" title="Visually similar images (DINOv2)">Visual (AI)</button>
+                </div>
+                <input type="range" id="dup-threshold-slider" min="0.88" max="0.99" step="0.01" value="0.94">
+                <span id="dup-threshold-value" class="mono-val">94%</span>
+                <button onclick="scanForDuplicates()" class="primary-btn compact" style="flex:0 0 auto; padding: 6px 14px;">Scan</button>
+            </div>
+            <div id="duplicates-summary" class="dup-summary">Click Scan to detect visually similar or duplicate files via DINOv2.</div>
+            <div id="duplicates-list" class="duplicates-list"></div>
+            <div class="modal-buttons" style="margin-top: 14px;">
+                <button id="dup-trash-btn" onclick="trashSelectedDuplicates()" class="secondary-btn danger-text" disabled>Move Selected to Trash (0)</button>
+                <button onclick="closeDuplicatesModal()" class="secondary-btn" style="flex: 0 0 110px;">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Welcome / Help Modal -->
+    <div id="start-popup" class="modal-backdrop" style="display: none;">
         <div class="modal-content start-popup-content">
-            <h3>Welcome to VectorVision</h3>
-            <div class="start-popup-body" style="max-height: 70vh; overflow-y: auto;">
-                <p class="intro-text">VectorVision is a high-performance desktop application that organizes images using AI to find visual similarities and semantic relationships.</p>
-                
+            <div class="modal-header-row">
+                <h3>VectorVision</h3>
+                <button onclick="closeStartPopup(false)" class="icon-close-btn" title="Close">✕</button>
+            </div>
+            <div class="start-popup-body">
+                <p class="intro-text">100% local, GPU-accelerated visual archive explorer. Organizes images and videos by semantic meaning, visual style, color, and aesthetic quality.</p>
+
                 <div class="popup-columns">
                     <div class="popup-column">
-                        <h4>Core Features</h4>
+                        <h4>Capabilities</h4>
                         <ul class="feature-list">
-                            <li><strong>AI Semantic Clustering</strong> – Organizes images by visual similarity using CLIP embeddings and Self-Organizing Maps</li>
-                            <li><strong>GPU-Accelerated Analysis</strong> – Native DirectML (Windows) or CoreML (macOS) for 5-10x faster processing</li>
-                            <li><strong>Multi-Dimensional Sorting</strong> – View by semantic similarity, color spectrum, lightness, or grid</li>
-                            <li><strong>150+ Smart Categories</strong> – Zero-shot classification optimized for artistic/design/fashion photography</li>
-                            <li><strong>Semantic Search</strong> – Filter by keywords with automatic re-clustering of results</li>
-                            <li><strong>100% Private</strong> – All AI analysis happens locally on your machine, no cloud or API keys required</li>
+                            <li><strong>Triple ML Pipeline</strong> — SigLIP (semantics &amp; 350+ tags), DINOv2 (visual texture &amp; style), and Aesthetic Predictor V2.5 (0–10 scoring)</li>
+                            <li><strong>Hybrid Similarity &amp; Vibe Gradient</strong> — Orbit similar images around a reference or interpolate smoothly between two visual anchors</li>
+                            <li><strong>2D &amp; 3D Spatial Maps</strong> — Fast Web Worker SOM clustering with live depth control and auto-drift</li>
+                            <li><strong>100% Local &amp; Private</strong> — Runs natively via ONNX Runtime (DirectML / CoreML). No cloud, no telemetry</li>
                         </ul>
                     </div>
-                    
+
                     <div class="popup-column">
-                        <h4>Controls</h4>
+                        <h4>Controls &amp; Shortcuts</h4>
                         <div class="controls-grid">
-                            <div class="control-row">
-                                <span class="control-key">Left Drag</span>
-                                <span class="control-desc">Pan View</span>
-                            </div>
-                            <div class="control-row">
-                                <span class="control-key">Scroll</span>
-                                <span class="control-desc">Zoom</span>
-                            </div>
-                            <div class="control-row">
-                                <span class="control-key">Click</span>
-                                <span class="control-desc">Focus Image</span>
-                            </div>
-                            <div class="control-row">
-                                <span class="control-key">Dbl Click</span>
-                                <span class="control-desc">Lightbox</span>
-                            </div>
-                            <div class="control-row">
-                                <span class="control-key">Shift+Hover</span>
-                                <span class="control-desc">Show Similar</span>
-                            </div>
-                            <div class="control-row">
-                                <span class="control-key">Space</span>
-                                <span class="control-desc">Quick View</span>
-                            </div>
-                            <div class="control-row">
-                                <span class="control-key">ESC</span>
-                                <span class="control-desc">Clear Filters</span>
-                            </div>
+                            <div class="control-row"><span class="control-key">Drag / Scroll</span><span class="control-desc">Pan / Zoom (Rotate in 3D)</span></div>
+                            <div class="control-row"><span class="control-key">Click</span><span class="control-desc">Pin in Inspector</span></div>
+                            <div class="control-row"><span class="control-key">Double Click</span><span class="control-desc">Open Lightbox</span></div>
+                            <div class="control-row"><span class="control-key">Right Click</span><span class="control-desc">Context Menu (Similar / Vibe)</span></div>
+                            <div class="control-row"><span class="control-key">Shift + Hover</span><span class="control-desc">Highlight 20 Nearest Matches</span></div>
+                            <div class="control-row"><span class="control-key">Space</span><span class="control-desc">Quick Lightbox Toggle</span></div>
+                            <div class="control-row"><span class="control-key">/</span><span class="control-desc">Focus Search</span></div>
+                            <div class="control-row"><span class="control-key">F · V · D · H</span><span class="control-desc">Fit · 2D/3D · Discovery · Clean</span></div>
+                            <div class="control-row"><span class="control-key">O · F11</span><span class="control-desc">Data Overlay · Fullscreen</span></div>
+                            <div class="control-row"><span class="control-key">ESC</span><span class="control-desc">Close / Unpin / Clear Filters</span></div>
                         </div>
                     </div>
                 </div>
 
                 <div class="popup-section">
-                    <h4>Technology Stack</h4>
+                    <h4>Architecture</h4>
                     <div class="tech-grid">
                         <div class="tech-item">
-                            <strong>Electron 28</strong>
-                            <span>Cross-platform desktop framework</span>
+                            <strong>Electron 33 + ONNX</strong>
+                            <span>DirectML (Windows) &amp; CoreML (macOS) GPU acceleration</span>
                         </div>
                         <div class="tech-item">
-                            <strong>ONNX Runtime</strong>
-                            <span>Native AI inference with DirectML/CoreML GPU support</span>
+                            <strong>SigLIP + DINOv2</strong>
+                            <span>Zero-shot semantic tags + self-supervised visual similarity</span>
                         </div>
                         <div class="tech-item">
-                            <strong>CLIP (ViT-Base-Patch32)</strong>
-                            <span>OpenAI's vision-language model for image embeddings & zero-shot classification</span>
+                            <strong>Aesthetic V2.5</strong>
+                            <span>Automated 0–10 composition &amp; visual quality scoring</span>
                         </div>
                         <div class="tech-item">
-                            <strong>Self-Organizing Maps</strong>
-                            <span>Unsupervised clustering algorithm for spatial layout in 2D/3D</span>
-                        </div>
-                        <div class="tech-item">
-                            <strong>Sharp</strong>
-                            <span>High-performance Node.js image processing for thumbnails</span>
-                        </div>
-                        <div class="tech-item">
-                            <strong>Canvas Renderer</strong>
-                            <span>Custom WebGL-free rendering with viewport culling for 10,000+ images</span>
+                            <strong>Cached Canvas Engine</strong>
+                            <span>Disk-cached thumbnails + viewport culling for 10,000+ assets</span>
                         </div>
                     </div>
                 </div>
 
-                <div class="popup-section">
-                    <h4>How It Works</h4>
-                    <div class="function-list">
-                        <div class="function-item">
-                            <strong>1. Image Analysis</strong>
-                            <p>Each image is processed through the CLIP vision model to extract a 512-dimensional feature vector representing its visual content. Simultaneously, color analysis extracts dominant colors and palettes.</p>
-                        </div>
-                        <div class="function-item">
-                            <strong>2. Zero-Shot Classification</strong>
-                            <p>Images are classified against 150+ predefined categories (e.g., "monochrome", "geometric pattern", "fashion") without training, using CLIP's language-vision alignment.</p>
-                        </div>
-                        <div class="function-item">
-                            <strong>3. Semantic Clustering</strong>
-                            <p>Self-Organizing Maps train on the feature vectors to arrange images spatially—similar images cluster together in 2D grids or 3D space, creating an explorable semantic landscape.</p>
-                        </div>
-                        <div class="function-item">
-                            <strong>4. Persistent Caching</strong>
-                            <p>Analysis results are cached per library for instant loading. Models (~600MB) are downloaded once and reused across sessions.</p>
-                        </div>
-                        <div class="function-item">
-                            <strong>5. Real-Time Filtering</strong>
-                            <p>Search queries trigger re-clustering of matched images, maintaining semantic relationships within filtered results.</p>
-                        </div>
-                    </div>
-                </div>
-                
                 <div class="popup-meta">
-                    <p class="small-text">All analysis happens locally using your GPU. No cloud, no tracking, no API keys.</p>
                     <p class="meta-info">
-                        Version Alpha 0.9 • Created by Moritz Pongratz<br>
-                        <a href="#" onclick="window.electronAPI.openExternal('https://aop.studio')">aop.studio</a> • 
-                        <a href="#" onclick="window.electronAPI.openExternal('https://github.com/mrtzpngrtz/VectorVision')">GitHub</a>
+                        v0.9.0-alpha • Created by Moritz Pongratz •
+                        <a href="#" onclick="window.electronAPI && window.electronAPI.openExternal('https://aop.studio'); return false;">aop.studio</a> •
+                        <a href="#" onclick="window.electronAPI && window.electronAPI.openExternal('https://github.com/mrtzpngrtz/VectorVision'); return false;">GitHub</a>
                     </p>
-                    <p class="disclaimer">Experimental Software • GPU Heavy • Requires DirectX 12 (Windows) or Metal (macOS)</p>
                 </div>
             </div>
             <div class="start-popup-footer">
                 <label class="checkbox-container">
                     <input type="checkbox" id="dont-show-again">
-                    <span class="checkmark"></span>
-                    Don't show this again
+                    <span>Don't show on startup</span>
                 </label>
-                <button onclick="closeStartPopup()" class="primary-btn">Get Started</button>
+                <button onclick="closeStartPopup(true)" class="primary-btn">Get Started</button>
             </div>
         </div>
     </div>

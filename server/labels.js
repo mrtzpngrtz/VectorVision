@@ -140,6 +140,9 @@ const CANDIDATE_LABELS = [
     'black', 'white', 'gray', 'grey', 'cream', 'ivory'
 ];
 
+// Deduplicate labels (preserving order) so softmax probability isn't split across duplicates
+const DEDUPED_LABELS = Array.from(new Set(CANDIDATE_LABELS));
+
 /**
  * Clean a label by removing common CLIP prompt artifacts
  * Uses smart regex to avoid breaking words like "photography"
@@ -158,6 +161,6 @@ function cleanLabel(label) {
 }
 
 module.exports = {
-    CANDIDATE_LABELS,
+    CANDIDATE_LABELS: DEDUPED_LABELS,
     cleanLabel
 };

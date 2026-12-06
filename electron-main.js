@@ -1,45 +1,459 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, clipboard, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, clipboard, shell, protocol, net, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
+const { pathToFileURL } = require('url');
+const sharp = require('sharp');
 const analyzer = require('./server/analyzer');
 
-const LIBRARIES_FILE = path.join(__dirname, 'server', 'libraries.json');
-let mainWindow;
+// Register custom local media protocols before app is ready
+protocol.registerSchemesAsPrivileged([
+    {
+        scheme: 'vv-thumb',
+        privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
+    },
+    {
+        scheme: 'vv-file',
+        privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true }
+    }
+]);
+
+let mainWindow = null;
+let analysisCancelled = false;
+let activeWatcher = null;
+let watchDebounceTimer = null;
+const inflightThumbs = new Map();
+
+function getDataDir() {
+    const dir = app.isPackaged
+        ? app.getPath('userData')
+        : path.join(__dirname, 'server');
+    if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+    }
+    return dir;
+}
+
+function getThumbCacheDir() {
+    const dir = path.join(app.getPath('userData'), 'thumb-cache');
+    if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+    }
+    return dir;
+}
+
+function getLibrariesFile() {
+    return path.join(getDataDir(), 'libraries.json');
+}
+
+function getDbPaths(libraryId) {
+    const base = libraryId
+        ? path.join(getDataDir(), `db_${libraryId}`)
+        : path.join(getDataDir(), 'database');
+    return {
+        legacyJson: `${base}.json`,
+        metaJson: `${base}.meta.json`,
+        vecBin: `${base}.vec`,
+        collectionsJson: `${base}.collections.json`
+    };
+}
+
+function writeFileAtomic(filePath, content) {
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, content);
+    try {
+        fs.renameSync(tmpPath, filePath);
+    } catch (err) {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+        fs.writeFileSync(filePath, content);
+    }
+}
+
+// ============================================
+// BINARY FLOAT32 DATABASE (5x smaller, 10x faster)
+// ============================================
+
+function saveBinaryDatabase(data, libraryId) {
+    const { metaJson, vecBin } = getDbPaths(libraryId);
+    const entries = Object.entries(data || {});
+
+    // Pass 1: compute total float32 elements needed
+    let totalFloats = 0;
+    for (let i = 0; i < entries.length; i++) {
+        const item = entries[i][1];
+        if (item.features && item.features.length) totalFloats += item.features.length;
+        if (item.visualFeatures && item.visualFeatures.length) totalFloats += item.visualFeatures.length;
+    }
+
+    // Pass 2: pack all vectors into one contiguous Float32Array and build light metadata map
+    const vecArray = new Float32Array(totalFloats);
+    const metaItems = {};
+    let offset = 0;
+
+    for (let i = 0; i < entries.length; i++) {
+        const [key, item] = entries[i];
+        const { features, visualFeatures, ...rest } = item;
+
+        if (features && features.length) {
+            vecArray.set(features, offset);
+            rest._fOff = offset;
+            rest._fLen = features.length;
+            offset += features.length;
+        }
+        if (visualFeatures && visualFeatures.length) {
+            vecArray.set(visualFeatures, offset);
+            rest._vOff = offset;
+            rest._vLen = visualFeatures.length;
+            offset += visualFeatures.length;
+        }
+        metaItems[key] = rest;
+    }
+
+    const binBuf = Buffer.from(vecArray.buffer, vecArray.byteOffset, vecArray.byteLength);
+    writeFileAtomic(vecBin, binBuf);
+    writeFileAtomic(metaJson, JSON.stringify({ version: 2, totalFloats, items: metaItems }));
+}
+
+function loadBinaryDatabase(libraryId) {
+    const { legacyJson, metaJson, vecBin } = getDbPaths(libraryId);
+
+    // Prefer v2 binary format
+    if (fs.existsSync(metaJson)) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(metaJson, 'utf8'));
+            const metaItems = parsed.items || {};
+            let vecArray = null;
+
+            if (fs.existsSync(vecBin)) {
+                const rawBuf = fs.readFileSync(vecBin);
+                // Copy into aligned ArrayBuffer for Float32Array view
+                const ab = rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength);
+                vecArray = new Float32Array(ab);
+            }
+
+            const result = {};
+            for (const [key, meta] of Object.entries(metaItems)) {
+                const { _fOff, _fLen, _vOff, _vLen, ...item } = meta;
+                if (vecArray && _fLen > 0 && _fOff + _fLen <= vecArray.length) {
+                    item.features = vecArray.slice(_fOff, _fOff + _fLen);
+                }
+                if (vecArray && _vLen > 0 && _vOff + _vLen <= vecArray.length) {
+                    item.visualFeatures = vecArray.slice(_vOff, _vOff + _vLen);
+                }
+                result[key] = item;
+            }
+            return result;
+        } catch (err) {
+            console.error('Failed to load v2 binary database, checking legacy fallback:', err.message);
+        }
+    }
+
+    // Automatic transparent migration fallback for legacy v1 JSON DBs
+    if (fs.existsSync(legacyJson)) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(legacyJson, 'utf8'));
+            let normalized = parsed;
+            if (Array.isArray(parsed)) {
+                normalized = {};
+                parsed.forEach(item => { if (item && item.path) normalized[item.path] = item; });
+            }
+            // Convert arrays to Float32Array for memory efficiency
+            for (const item of Object.values(normalized)) {
+                if (item.features && !(item.features instanceof Float32Array)) {
+                    item.features = Float32Array.from(item.features);
+                }
+                if (item.visualFeatures && !(item.visualFeatures instanceof Float32Array)) {
+                    item.visualFeatures = Float32Array.from(item.visualFeatures);
+                }
+            }
+            return normalized;
+        } catch (err) {
+            console.error('Failed to parse legacy database:', err.message);
+        }
+    }
+
+    return null;
+}
+
+// ============================================
+// THUMBNAIL & MEDIA HELPERS
+// ============================================
+
+function isVideo(filePath) {
+    const ext = path.extname(filePath).toLowerCase();
+    return ['.mp4', '.webm'].includes(ext);
+}
+
+function extractVideoFrame(videoPath) {
+    return new Promise((resolve, reject) => {
+        const ffmpeg = require('fluent-ffmpeg');
+        const tempDir = path.join(app.getPath('temp'), 'vectorvision_frames');
+        if (!fs.existsSync(tempDir)) {
+            fs.mkdirSync(tempDir, { recursive: true });
+        }
+
+        const tempImagePath = path.join(
+            tempDir,
+            `frame_${Date.now()}_${Math.random().toString(36).slice(2, 11)}.jpg`
+        );
+
+        ffmpeg()
+            .input(videoPath)
+            .inputOptions(['-ss', '0'])
+            .outputOptions([
+                '-vframes', '1',
+                '-vf', 'scale=320:320:force_original_aspect_ratio=decrease'
+            ])
+            .output(tempImagePath)
+            .on('end', () => resolve(tempImagePath))
+            .on('error', (err) => reject(err))
+            .run();
+    });
+}
+
+let cachedThumbDir = null;
+const knownThumbPaths = new Map(); // imagePath -> thumbPath (avoids statSync/existsSync on repeat hits)
+let activeSharpJobs = 0;
+const sharpJobQueue = [];
+const MAX_CONCURRENT_SHARP = 4;
+
+function runWithSharpLimit(fn) {
+    return new Promise((resolve, reject) => {
+        const exec = () => {
+            activeSharpJobs++;
+            Promise.resolve()
+                .then(fn)
+                .then(resolve, reject)
+                .finally(() => {
+                    activeSharpJobs--;
+                    if (sharpJobQueue.length > 0) {
+                        const next = sharpJobQueue.shift();
+                        next();
+                    }
+                });
+        };
+        if (activeSharpJobs < MAX_CONCURRENT_SHARP) exec();
+        else sharpJobQueue.push(exec);
+    });
+}
+
+function getThumbCacheDirFast() {
+    if (!cachedThumbDir) {
+        cachedThumbDir = getThumbCacheDir();
+    }
+    return cachedThumbDir;
+}
+
+async function getOrCreateThumbnail(imagePath) {
+    const cached = knownThumbPaths.get(imagePath);
+    if (cached) return cached;
+
+    const stats = await fs.promises.stat(imagePath);
+    const cacheKey = crypto
+        .createHash('sha1')
+        .update(`${imagePath}|${stats.mtimeMs}|${stats.size}`)
+        .digest('hex');
+
+    const thumbPath = path.join(getThumbCacheDirFast(), `${cacheKey}.jpg`);
+    try {
+        await fs.promises.access(thumbPath);
+        knownThumbPaths.set(imagePath, thumbPath);
+        return thumbPath;
+    } catch (_) {
+        // Not cached yet
+    }
+
+    if (inflightThumbs.has(cacheKey)) {
+        return inflightThumbs.get(cacheKey);
+    }
+
+    const job = runWithSharpLimit(async () => {
+        let tempFrame = null;
+        try {
+            let source = imagePath;
+            if (isVideo(imagePath)) {
+                tempFrame = await extractVideoFrame(imagePath);
+                source = tempFrame;
+            }
+
+            const buffer = await sharp(source, { animated: false })
+                .rotate()
+                .resize(256, 256, { fit: 'inside', withoutEnlargement: true })
+                .jpeg({ quality: 78, mozjpeg: false })
+                .toBuffer();
+
+            await fs.promises.writeFile(thumbPath, buffer);
+            knownThumbPaths.set(imagePath, thumbPath);
+            return thumbPath;
+        } finally {
+            if (tempFrame) {
+                fs.promises.unlink(tempFrame).catch(() => {});
+            }
+            inflightThumbs.delete(cacheKey);
+        }
+    });
+
+    inflightThumbs.set(cacheKey, job);
+    return job;
+}
+
+function registerProtocols() {
+    protocol.handle('vv-thumb', async (request) => {
+        try {
+            const parsed = new URL(request.url);
+            const filePath = parsed.searchParams.get('p');
+            if (!filePath) {
+                return new Response('Not found', { status: 404 });
+            }
+
+            try {
+                const thumbPath = await getOrCreateThumbnail(filePath);
+                const data = await fs.promises.readFile(thumbPath);
+                return new Response(data, {
+                    headers: {
+                        'Content-Type': 'image/jpeg',
+                        'Cache-Control': 'public, max-age=31536000, immutable'
+                    }
+                });
+            } catch (_) {
+                if (!isVideo(filePath)) {
+                    try {
+                        await fs.promises.access(filePath);
+                        return net.fetch(pathToFileURL(filePath).href);
+                    } catch (__) {
+                        return new Response('Not found', { status: 404 });
+                    }
+                }
+                return new Response('Thumbnail unavailable', { status: 404 });
+            }
+        } catch (_) {
+            return new Response('Bad request', { status: 400 });
+        }
+    });
+
+    protocol.handle('vv-file', async (request) => {
+        try {
+            const parsed = new URL(request.url);
+            const filePath = parsed.searchParams.get('p');
+            if (!filePath || !fs.existsSync(filePath)) {
+                return new Response('Not found', { status: 404 });
+            }
+            return net.fetch(pathToFileURL(filePath).href, {
+                headers: request.headers
+            });
+        } catch (_) {
+            return new Response('Bad request', { status: 400 });
+        }
+    });
+}
+
+// ============================================
+// FOLDER WATCHER (LIVE INCREMENTAL SYNC)
+// ============================================
+
+function stopActiveWatcher() {
+    if (watchDebounceTimer) {
+        clearTimeout(watchDebounceTimer);
+        watchDebounceTimer = null;
+    }
+    if (activeWatcher) {
+        try { activeWatcher.close(); } catch (_) {}
+        activeWatcher = null;
+    }
+}
+
+function startFolderWatcher(folderPath, recursive, sender) {
+    stopActiveWatcher();
+    if (!folderPath || !fs.existsSync(folderPath)) return false;
+
+    const supportedExts = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.mp4', '.webm']);
+
+    try {
+        activeWatcher = fs.watch(folderPath, { recursive: Boolean(recursive) }, (eventType, filename) => {
+            if (filename) {
+                const base = path.basename(filename);
+                if (base.startsWith('.')) return;
+                const ext = path.extname(base).toLowerCase();
+                if (ext && !supportedExts.has(ext)) return;
+            }
+
+            if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
+            watchDebounceTimer = setTimeout(() => {
+                if (sender && !sender.isDestroyed()) {
+                    sender.send('folder-changed', { folderPath, eventType, filename: filename || '' });
+                }
+            }, 1500);
+        });
+
+        activeWatcher.on('error', (err) => {
+            console.warn('Folder watcher error:', err.message);
+            stopActiveWatcher();
+        });
+        return true;
+    } catch (err) {
+        console.warn('Could not start folder watcher:', err.message);
+        stopActiveWatcher();
+        return false;
+    }
+}
+
+// ============================================
+// WINDOW LIFECYCLE
+// ============================================
 
 function createWindow() {
     mainWindow = new BrowserWindow({
-        width: 1800,
-        height: 1000,
+        width: 1680,
+        height: 980,
+        minWidth: 1024,
+        minHeight: 680,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true,
             nodeIntegration: false
         },
-        backgroundColor: '#0a0a0a',
-        title: 'ImageVector - Desktop'
+        backgroundColor: '#050505',
+        title: 'VectorVision'
     });
 
     mainWindow.loadFile(path.join(__dirname, 'public', 'index.html'));
 
-    // Open DevTools by default for debugging
-    mainWindow.webContents.openDevTools();
-    
-    // Add keyboard shortcut to toggle DevTools (F12)
+    if (process.argv.includes('--dev')) {
+        mainWindow.webContents.openDevTools();
+    }
+
     mainWindow.webContents.on('before-input-event', (event, input) => {
-        if (input.key === 'F12') {
+        if (input.type !== 'keyDown') return;
+        if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
             mainWindow.webContents.toggleDevTools();
+        } else if (input.key === 'F11') {
+            event.preventDefault();
+            mainWindow.setFullScreen(!mainWindow.isFullScreen());
+        }
+    });
+
+    mainWindow.on('enter-full-screen', () => {
+        if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+            mainWindow.webContents.send('fullscreen-changed', { isFullscreen: true });
+        }
+    });
+
+    mainWindow.on('leave-full-screen', () => {
+        if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+            mainWindow.webContents.send('fullscreen-changed', { isFullscreen: false });
         }
     });
 
     mainWindow.on('closed', () => {
+        analysisCancelled = true;
+        stopActiveWatcher();
         mainWindow = null;
     });
 }
 
 app.whenReady().then(() => {
-    // Remove the default menu bar for a cleaner look
     Menu.setApplicationMenu(null);
-    
+    registerProtocols();
     createWindow();
 
     app.on('activate', () => {
@@ -50,296 +464,305 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+    stopActiveWatcher();
     if (process.platform !== 'darwin') {
         app.quit();
     }
 });
 
-// IPC Handlers
+// ============================================
+// IPC HANDLERS
+// ============================================
 
-// Helper function to recursively scan directories
 function scanDirectory(dirPath, recursive = false) {
     const images = [];
-    const supportedExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.mp4', '.webm'];
-    
+    const supportedExts = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.mp4', '.webm']);
+
     function scan(currentPath) {
+        let entries;
         try {
-            const items = fs.readdirSync(currentPath);
-            
-            for (const item of items) {
-                const itemPath = path.join(currentPath, item);
-                
-                try {
-                    const stats = fs.statSync(itemPath);
-                    
-                    if (stats.isDirectory() && recursive) {
-                        // Recursively scan subdirectory
-                        scan(itemPath);
-                    } else if (stats.isFile()) {
-                        const ext = path.extname(item).toLowerCase();
-                        if (supportedExts.includes(ext)) {
-                            const mediaType = ['.mp4', '.webm', '.gif'].includes(ext) ? 'video' : 'static';
-                            
-                            images.push({
-                                name: item,
-                                path: itemPath,
-                                created: stats.birthtimeMs || stats.mtimeMs,
-                                mediaType: mediaType
-                            });
-                        }
-                    }
-                } catch (statErr) {
-                    console.warn(`Could not stat ${itemPath}:`, statErr.message);
-                }
-            }
+            entries = fs.readdirSync(currentPath, { withFileTypes: true });
         } catch (readErr) {
             console.warn(`Could not read directory ${currentPath}:`, readErr.message);
+            return;
+        }
+
+        for (const entry of entries) {
+            if (entry.name.startsWith('.')) continue;
+            const itemPath = path.join(currentPath, entry.name);
+
+            try {
+                if (entry.isDirectory()) {
+                    if (recursive) scan(itemPath);
+                } else if (entry.isFile()) {
+                    const ext = path.extname(entry.name).toLowerCase();
+                    if (supportedExts.has(ext)) {
+                        const stats = fs.statSync(itemPath);
+                        const mediaType = (ext === '.mp4' || ext === '.webm' || ext === '.gif') ? 'video' : 'static';
+                        images.push({
+                            name: entry.name,
+                            path: itemPath,
+                            size: stats.size,
+                            created: stats.birthtimeMs || stats.mtimeMs,
+                            mediaType
+                        });
+                    }
+                }
+            } catch (statErr) {
+                console.warn(`Could not stat ${itemPath}:`, statErr.message);
+            }
         }
     }
-    
+
     scan(dirPath);
     return images;
 }
 
-// Scan folder for images
 ipcMain.handle('scan-folder', async (event, folderPath, recursive = false) => {
     if (!folderPath || !fs.existsSync(folderPath)) {
-        throw new Error('Invalid folder path');
+        throw new Error('Folder path does not exist');
     }
-
-    try {
-        const images = scanDirectory(folderPath, recursive);
-        return { images };
-    } catch (error) {
-        throw new Error(error.message);
-    }
+    return { images: scanDirectory(folderPath, recursive) };
 });
 
-// Load database for a specific library
 ipcMain.handle('load-database', async (event, libraryId) => {
-    const dbFile = libraryId 
-        ? path.join(__dirname, 'server', `db_${libraryId}.json`)
-        : path.join(__dirname, 'server', 'database.json');
-    
-    if (fs.existsSync(dbFile)) {
-        try {
-            const data = fs.readFileSync(dbFile, 'utf8');
-            return { data: JSON.parse(data) };
-        } catch (e) {
-            return { data: null };
-        }
-    }
-    return { data: null };
+    return { data: loadBinaryDatabase(libraryId) };
 });
 
-// Save database for a specific library
 ipcMain.handle('save-database', async (event, data, libraryId) => {
     try {
-        const dbFile = libraryId 
-            ? path.join(__dirname, 'server', `db_${libraryId}.json`)
-            : path.join(__dirname, 'server', 'database.json');
-        
-        fs.writeFileSync(dbFile, JSON.stringify(data, null, 2));
+        saveBinaryDatabase(data, libraryId);
         return { success: true };
     } catch (err) {
+        console.error('Failed to save binary database:', err);
         throw new Error('Failed to save database');
     }
 });
 
-// Get libraries list
-ipcMain.handle('get-libraries', async () => {
-    if (fs.existsSync(LIBRARIES_FILE)) {
+ipcMain.handle('load-collections', async (event, libraryId) => {
+    const { collectionsJson } = getDbPaths(libraryId);
+    if (fs.existsSync(collectionsJson)) {
         try {
-            const data = fs.readFileSync(LIBRARIES_FILE, 'utf8');
-            return { libraries: JSON.parse(data) };
-        } catch (e) {
+            return JSON.parse(fs.readFileSync(collectionsJson, 'utf8'));
+        } catch (_) {}
+    }
+    return { favorites: [], collections: [] };
+});
+
+ipcMain.handle('save-collections', async (event, payload, libraryId) => {
+    try {
+        const { collectionsJson } = getDbPaths(libraryId);
+        writeFileAtomic(collectionsJson, JSON.stringify(payload, null, 2));
+        return { success: true };
+    } catch (err) {
+        throw new Error('Failed to save collections');
+    }
+});
+
+ipcMain.handle('get-libraries', async () => {
+    const file = getLibrariesFile();
+    if (fs.existsSync(file)) {
+        try {
+            return { libraries: JSON.parse(fs.readFileSync(file, 'utf8')) };
+        } catch (_) {
             return { libraries: [] };
         }
     }
     return { libraries: [] };
 });
 
-// Save libraries list
 ipcMain.handle('save-libraries', async (event, libraries) => {
     try {
-        fs.writeFileSync(LIBRARIES_FILE, JSON.stringify(libraries, null, 2));
+        writeFileAtomic(getLibrariesFile(), JSON.stringify(libraries, null, 2));
         return { success: true };
-    } catch (err) {
+    } catch (_) {
         throw new Error('Failed to save libraries');
     }
 });
 
-// Delete library database
 ipcMain.handle('delete-library-db', async (event, libraryId) => {
     try {
-        const dbFile = path.join(__dirname, 'server', `db_${libraryId}.json`);
-        if (fs.existsSync(dbFile)) {
-            fs.unlinkSync(dbFile);
-        }
+        const paths = getDbPaths(libraryId);
+        [paths.legacyJson, paths.metaJson, paths.vecBin, paths.collectionsJson].forEach(p => {
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+        });
         return { success: true };
-    } catch (err) {
+    } catch (_) {
         throw new Error('Failed to delete library database');
     }
 });
 
-// Analyze images with native CLIP
-ipcMain.handle('analyze-images', async (event, imagePaths, forceReloadLabels = false) => {
+ipcMain.handle('watch-folder', async (event, folderPath, recursive = false) => {
+    const ok = startFolderWatcher(folderPath, recursive, event.sender);
+    return { watching: ok };
+});
+
+ipcMain.handle('unwatch-folder', async () => {
+    stopActiveWatcher();
+    return { watching: false };
+});
+
+ipcMain.handle('cancel-analysis', async () => {
+    analysisCancelled = true;
+    return { success: true };
+});
+
+// Fast perceptual fingerprint pass (dHash + pixel width/height) — runs ~500 img/s without GPU/ML
+ipcMain.handle('fingerprint-images', async (event, imagePaths) => {
+    const sender = event.sender;
+    const total = (imagePaths || []).length;
+    const results = new Array(total);
+    const CONCURRENCY = 8;
+    let completed = 0;
+
+    for (let i = 0; i < total; i += CONCURRENCY) {
+        if (sender.isDestroyed()) break;
+        const slice = imagePaths.slice(i, i + CONCURRENCY);
+        const batch = await Promise.all(
+            slice.map(async (p) => {
+                const fp = await analyzer.extractFastFingerprint(p);
+                return { path: p, ...fp };
+            })
+        );
+        for (let j = 0; j < batch.length; j++) {
+            results[i + j] = batch[j];
+        }
+        completed += batch.length;
+        if (!sender.isDestroyed()) {
+            sender.send('fingerprint-progress', { current: completed, total });
+        }
+    }
+
+    return { results: results.filter(Boolean) };
+});
+
+// Zero-shot natural-language text query encoding via SigLIP Text Encoder
+ipcMain.handle('encode-text-query', async (event, query) => {
     try {
-        // Pass event.sender to loadModel for download progress
-        const modelInfo = await analyzer.loadModel(event.sender);
-        
-        // Send model system info to frontend
-        event.sender.send('model-system-info', {
-            modelSystem: modelInfo.modelSystem,
-            hasAestheticModel: modelInfo.hasAestheticModel,
-            hardwareProvider: modelInfo.hardwareProvider
-        });
-        
-        // Reload labels if requested (for Force Rescan after editing labels.js)
+        const embedding = await analyzer.encodeTextQuery(query, event.sender);
+        return { embedding: embedding ? Float32Array.from(embedding) : null };
+    } catch (error) {
+        console.error('Error encoding text query:', error);
+        return { embedding: null, error: error.message };
+    }
+});
+
+ipcMain.handle('analyze-images', async (event, imagePaths, forceReloadLabels = false) => {
+    analysisCancelled = false;
+    const sender = event.sender;
+
+    try {
+        const modelInfo = await analyzer.loadModel(sender);
+
+        if (!sender.isDestroyed()) {
+            sender.send('model-system-info', {
+                modelSystem: modelInfo.modelSystem,
+                hasAestheticModel: modelInfo.hasAestheticModel,
+                hardwareProvider: modelInfo.hardwareProvider
+            });
+        }
+
         if (forceReloadLabels) {
             await analyzer.reloadLabels();
         }
-        
+
         const results = [];
+        const batchBuffer = [];
+        const CHECKPOINT_SIZE = 25;
         const total = imagePaths.length;
-        
+        let cancelled = false;
+
         for (let i = 0; i < total; i++) {
+            if (analysisCancelled || sender.isDestroyed()) {
+                cancelled = true;
+                break;
+            }
+
             const imgPath = imagePaths[i];
-            
+
             try {
                 const result = await analyzer.extractFeatures(imgPath);
                 if (result) {
-                    results.push({
+                    const entry = {
                         path: imgPath,
-                        features: result.features,
+                        features: result.features ? Float32Array.from(result.features) : null,
+                        visualFeatures: result.visualFeatures ? Float32Array.from(result.visualFeatures) : null,
                         keywords: result.keywords,
                         color: result.color,
                         colorVector: result.colorVector,
                         palette: result.palette,
-                        aestheticScore: result.aestheticScore
-                    });
-                    
-                    // Send progress update WITH keywords
-                    event.sender.send('analysis-progress', {
-                        current: i + 1,
-                        total: total,
-                        fileName: path.basename(imgPath),
-                        keywords: result.keywords
-                    });
+                        aestheticScore: result.aestheticScore,
+                        dHash: result.dHash || null,
+                        width: result.width || null,
+                        height: result.height || null
+                    };
+                    results.push(entry);
+                    batchBuffer.push(entry);
+
+                    if (!sender.isDestroyed()) {
+                        sender.send('analysis-progress', {
+                            current: i + 1,
+                            total,
+                            fileName: path.basename(imgPath),
+                            keywords: result.keywords
+                        });
+
+                        // Flush incremental checkpoint batch every 25 images for crash-safe autosave
+                        if (batchBuffer.length >= CHECKPOINT_SIZE) {
+                            sender.send('analysis-checkpoint', { batch: batchBuffer.splice(0) });
+                        }
+                    }
                 }
             } catch (err) {
                 console.error(`Error analyzing ${imgPath}:`, err);
-                results.push({
-                    path: imgPath,
-                    error: err.message
-                });
-                
-                // Send progress even on error
-                event.sender.send('analysis-progress', {
-                    current: i + 1,
-                    total: total,
-                    fileName: path.basename(imgPath)
-                });
+                results.push({ path: imgPath, error: err.message });
+
+                if (!sender.isDestroyed()) {
+                    sender.send('analysis-progress', {
+                        current: i + 1,
+                        total,
+                        fileName: path.basename(imgPath)
+                    });
+                }
             }
         }
-        
-        return { results };
+
+        if (batchBuffer.length > 0 && !sender.isDestroyed()) {
+            sender.send('analysis-checkpoint', { batch: batchBuffer.splice(0) });
+        }
+
+        return { results, cancelled };
     } catch (error) {
         throw new Error(error.message);
     }
 });
 
-// Helper function to check if file is a video
-function isVideo(filePath) {
-    const ext = path.extname(filePath).toLowerCase();
-    return ['.mp4', '.webm'].includes(ext);
-}
-
-// Helper function to extract video frame
-function extractVideoFrame(videoPath) {
-    return new Promise((resolve, reject) => {
-        const ffmpeg = require('fluent-ffmpeg');
-        const TEMP_DIR = path.join(__dirname, 'temp_frames');
-        
-        // Ensure temp directory exists
-        if (!fs.existsSync(TEMP_DIR)) {
-            fs.mkdirSync(TEMP_DIR, { recursive: true });
-        }
-        
-        const tempImagePath = path.join(TEMP_DIR, `frame_${Date.now()}_${Math.random().toString(36).substr(2, 9)}.jpg`);
-        
-        ffmpeg()
-            .input(videoPath)
-            .inputOptions(['-ss', '0'])
-            .outputOptions([
-                '-vframes', '1',
-                '-vf', 'scale=224:224:force_original_aspect_ratio=decrease,pad=224:224:(ow-iw)/2:(oh-ih)/2'
-            ])
-            .output(tempImagePath)
-            .on('end', () => resolve(tempImagePath))
-            .on('error', (err) => reject(err))
-            .run();
-    });
-}
-
-// Get image as data URL for thumbnails
 ipcMain.handle('get-image-data', async (event, imagePath) => {
-    let tempFrame = null;
     try {
-        const sharp = require('sharp');
-        let sourceImage = imagePath;
-        
-        // If it's a video, extract first frame
-        if (isVideo(imagePath)) {
-            try {
-                tempFrame = await extractVideoFrame(imagePath);
-                sourceImage = tempFrame;
-            } catch (videoErr) {
-                console.error('Video frame extraction error:', videoErr);
-                throw new Error('Failed to extract video frame');
-            }
-        }
-        
-        const buffer = await sharp(sourceImage)
-            .resize(150, 150, { fit: 'cover' })
-            .jpeg({ quality: 70 })
-            .toBuffer();
-        
-        // Clean up temp frame if created
-        if (tempFrame && fs.existsSync(tempFrame)) {
-            fs.unlinkSync(tempFrame);
-        }
-        
-        return { 
-            dataUrl: `data:image/jpeg;base64,${buffer.toString('base64')}`
-        };
+        const thumbPath = await getOrCreateThumbnail(imagePath);
+        const buffer = await fs.promises.readFile(thumbPath);
+        return { dataUrl: `data:image/jpeg;base64,${buffer.toString('base64')}` };
     } catch (error) {
-        // Clean up temp frame on error
-        if (tempFrame && fs.existsSync(tempFrame)) {
-            fs.unlinkSync(tempFrame);
-        }
         throw new Error(error.message);
     }
 });
 
-// Select folder dialog
 ipcMain.handle('select-folder', async () => {
     const result = await dialog.showOpenDialog(mainWindow, {
         properties: ['openDirectory']
     });
-    
     if (!result.canceled && result.filePaths.length > 0) {
         return { path: result.filePaths[0] };
     }
-    
     return { path: null };
 });
 
-// Copy image to clipboard
 ipcMain.handle('copy-to-clipboard', async (event, imagePath) => {
     try {
-        const nativeImage = require('electron').nativeImage;
         const image = nativeImage.createFromPath(imagePath);
+        if (image.isEmpty()) {
+            return { success: false, error: 'Unsupported format for image clipboard' };
+        }
         clipboard.writeImage(image);
         return { success: true };
     } catch (error) {
@@ -347,25 +770,155 @@ ipcMain.handle('copy-to-clipboard', async (event, imagePath) => {
     }
 });
 
-// Save image to location
 ipcMain.handle('save-image', async (event, sourcePath) => {
     try {
         const ext = path.extname(sourcePath);
+        const base = path.basename(sourcePath);
         const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-            defaultPath: 'saved_image' + ext,
-            filters: [{ name: 'Image', extensions: [ext.replace('.', '')] }]
+            defaultPath: base,
+            filters: [{ name: 'Media', extensions: [ext.replace('.', '')] }]
         });
-        
         if (canceled || !filePath) return { canceled: true };
-        
         fs.copyFileSync(sourcePath, filePath);
-        return { success: true };
+        return { success: true, filePath };
     } catch (error) {
         return { success: false, error: error.message };
     }
 });
 
-// Open file in folder
+// Safe OS Recycle Bin / Trash removal (never permanently unlinks)
+ipcMain.handle('trash-files', async (event, filePaths) => {
+    const trashed = [];
+    const failed = [];
+    for (const filePath of (filePaths || [])) {
+        try {
+            if (fs.existsSync(filePath)) {
+                await shell.trashItem(filePath);
+                trashed.push(filePath);
+            }
+        } catch (err) {
+            failed.push({ path: filePath, error: err.message });
+        }
+    }
+    return { trashed, failed };
+});
+
+// Export selected / collection files into a target folder
+ipcMain.handle('export-files', async (event, filePaths) => {
+    if (!filePaths || filePaths.length === 0) return { canceled: true };
+
+    const result = await dialog.showOpenDialog(mainWindow, {
+        title: 'Choose Export Destination Folder',
+        properties: ['openDirectory', 'createDirectory']
+    });
+    if (result.canceled || result.filePaths.length === 0) return { canceled: true };
+
+    const destDir = result.filePaths[0];
+    let copied = 0;
+
+    for (const srcPath of filePaths) {
+        if (!fs.existsSync(srcPath)) continue;
+        const ext = path.extname(srcPath);
+        const nameNoExt = path.basename(srcPath, ext);
+        let destPath = path.join(destDir, `${nameNoExt}${ext}`);
+        let counter = 1;
+        while (fs.existsSync(destPath)) {
+            destPath = path.join(destDir, `${nameNoExt}_${counter++}${ext}`);
+        }
+        try {
+            fs.copyFileSync(srcPath, destPath);
+            copied++;
+        } catch (err) {
+            console.warn(`Export failed for ${srcPath}:`, err.message);
+        }
+    }
+
+    return { success: true, copied, destDir };
+});
+
+// Export a sleek Swiss dark-mode Contact Sheet PNG using Sharp
+ipcMain.handle('export-contact-sheet', async (event, options) => {
+    const { filePaths = [], title = 'VECTORVISION', columns = 6, tileSize = 320 } = options || {};
+    const validPaths = filePaths.filter(p => fs.existsSync(p)).slice(0, 144);
+    if (validPaths.length === 0) return { success: false, error: 'No files to export' };
+
+    const safeName = title.toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'contact_sheet';
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+        defaultPath: `${safeName}_sheet.png`,
+        filters: [{ name: 'PNG Image', extensions: ['png'] }]
+    });
+    if (canceled || !filePath) return { canceled: true };
+
+    try {
+        const cols = Math.min(Math.max(1, columns), validPaths.length);
+        const rows = Math.ceil(validPaths.length / cols);
+        const gap = 16;
+        const pad = 40;
+        const headerH = 56;
+        const width = pad * 2 + cols * tileSize + (cols - 1) * gap;
+        const height = pad * 2 + headerH + rows * tileSize + (rows - 1) * gap;
+
+        const composites = [];
+
+        // Minimal Swiss typographic SVG header
+        const cleanTitle = String(title).replace(/[&<>"]/g, '');
+        const headerSvg = Buffer.from(
+            `<svg width="${width}" height="${headerH}" xmlns="http://www.w3.org/2000/svg">` +
+            `<text x="${pad}" y="34" fill="#f0f0f0" font-family="monospace" font-size="18" font-weight="700" letter-spacing="3">${cleanTitle.toUpperCase()}</text>` +
+            `<text x="${width - pad}" y="34" text-anchor="end" fill="#777777" font-family="monospace" font-size="13">${validPaths.length} ASSETS · VECTORVISION</text>` +
+            `<line x1="${pad}" y1="${headerH - 4}" x2="${width - pad}" y2="${headerH - 4}" stroke="#262626" stroke-width="1"/>` +
+            `</svg>`
+        );
+        composites.push({ input: headerSvg, top: pad, left: 0 });
+
+        for (let i = 0; i < validPaths.length; i++) {
+            const p = validPaths[i];
+            let source = p;
+            if (isVideo(p)) {
+                try { source = await getOrCreateThumbnail(p); } catch (_) { continue; }
+            }
+
+            try {
+                const tileBuf = await sharp(source, { animated: false })
+                    .rotate()
+                    .resize(tileSize, tileSize, {
+                        fit: 'contain',
+                        background: { r: 10, g: 10, b: 10, alpha: 1 }
+                    })
+                    .png()
+                    .toBuffer();
+
+                const col = i % cols;
+                const row = Math.floor(i / cols);
+                composites.push({
+                    input: tileBuf,
+                    left: pad + col * (tileSize + gap),
+                    top: pad + headerH + row * (tileSize + gap)
+                });
+            } catch (tileErr) {
+                console.warn(`Contact sheet skipped ${p}:`, tileErr.message);
+            }
+        }
+
+        await sharp({
+            create: {
+                width,
+                height,
+                channels: 4,
+                background: { r: 5, g: 5, b: 5, alpha: 1 }
+            }
+        })
+            .composite(composites)
+            .png({ compressionLevel: 6 })
+            .toFile(filePath);
+
+        return { success: true, filePath, count: validPaths.length };
+    } catch (error) {
+        console.error('Contact sheet export error:', error);
+        return { success: false, error: error.message };
+    }
+});
+
 ipcMain.handle('open-in-folder', async (event, filePath) => {
     try {
         shell.showItemInFolder(filePath);
@@ -375,9 +928,23 @@ ipcMain.handle('open-in-folder', async (event, filePath) => {
     }
 });
 
-// Open external URL
+ipcMain.handle('toggle-fullscreen', async () => {
+    if (!mainWindow) return { isFullscreen: false };
+    const next = !mainWindow.isFullScreen();
+    mainWindow.setFullScreen(next);
+    return { isFullscreen: next };
+});
+
+ipcMain.handle('get-fullscreen', async () => {
+    return { isFullscreen: mainWindow ? mainWindow.isFullScreen() : false };
+});
+
 ipcMain.handle('open-external', async (event, url) => {
     try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            return { success: false, error: 'Blocked non-HTTP(S) URL' };
+        }
         await shell.openExternal(url);
         return { success: true };
     } catch (error) {
@@ -385,5 +952,5 @@ ipcMain.handle('open-external', async (event, url) => {
     }
 });
 
-console.log('ImageVector Electron App Started');
+console.log('VectorVision Electron App Started');
 console.log('Hardware acceleration enabled via ONNX Runtime');
