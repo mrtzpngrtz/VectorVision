@@ -116,7 +116,9 @@ class CanvasRenderer {
         // Smooth organic animation states
         this._animLastNow = performance.now();
         this._dimBlend = 0;            // Smoothly lerps 0..1 when Discovery Mode activates/deactivates
-        this._highlightBlend = 0;      // Smoothly lerps 0..1 on Shift+Hover neighbor links
+        this._scanDimBlend = 0;        // Steady smooth background dim envelope during Shift+Hover / Scan
+        this._highlightBlend = 0;      // Smoothly lerps 0..1 on active scan links
+        this._prevHighlightBlend = 0;  // Smoothly decays 1..0 on departing scan links (silky crossfade!)
         this._heroWeight = 0;          // Smooth 0..1 bloom of active Discovery hero
         this._prevHeroWeight = 0;      // Smooth 1..0 soft exit of departing Discovery hero
         this._discoveryFlightProgress = 1; // 0..1 progress along active Discovery flight
@@ -181,6 +183,10 @@ class CanvasRenderer {
         this.vibeEndPath = null;
         this.highlightOriginIndex = null;
         this.highlightNeighborIndices = null;
+        this._highlightSet = new Set();
+        this._prevHighlightOrigin = null;
+        this._prevHighlightLinks = null;
+        this._prevHighlightSet = new Set();
         this.discoveryTrailPaths = []; // Ordered array of recent paths for context flight trail
         this.discoveryFocusPath = null; // Currently focused hero tile in Discovery Mode
         this.prevDiscoveryFocusPath = null; // Departing hero tile for silky crossfade exit
@@ -251,6 +257,13 @@ class CanvasRenderer {
         this.hoveredItem = null;
         this.highlightOriginIndex = null;
         this.highlightNeighborIndices = null;
+        this._highlightSet.clear();
+        this._prevHighlightOrigin = null;
+        this._prevHighlightLinks = null;
+        this._prevHighlightSet.clear();
+        this._highlightBlend = 0;
+        this._prevHighlightBlend = 0;
+        this._scanDimBlend = 0;
         this._visibleEntries = [];
         this.maxCacheSize = Math.min(Math.max(1200, this.items.length + 200), 5000);
 
@@ -513,14 +526,41 @@ class CanvasRenderer {
     }
 
     setHighlightLinks(originIndex, neighbors) {
+        if (originIndex === this.highlightOriginIndex && this.highlightNeighborIndices) {
+            this.highlightNeighborIndices = neighbors;
+            this.requestRender();
+            return;
+        }
+        // Promote departing scan web to previous layer so links & nodes crossfade smoothly
+        if (this.highlightOriginIndex !== null && this.highlightNeighborIndices && this._highlightBlend > 0.02) {
+            this._prevHighlightOrigin = this.highlightOriginIndex;
+            this._prevHighlightLinks = this.highlightNeighborIndices;
+            this._prevHighlightSet = new Set(this._highlightSet);
+            this._prevHighlightBlend = this._highlightBlend;
+        }
         this.highlightOriginIndex = originIndex;
         this.highlightNeighborIndices = neighbors;
+        this._highlightSet = new Set();
+        if (originIndex !== null && originIndex !== undefined) this._highlightSet.add(originIndex);
+        if (Array.isArray(neighbors)) {
+            for (let i = 0; i < neighbors.length; i++) this._highlightSet.add(neighbors[i].idx);
+        }
+        this._highlightBlend = 0.04;
         this.requestRender();
     }
 
     clearHighlightLinks() {
+        if (this.highlightOriginIndex !== null && this.highlightNeighborIndices && this._highlightBlend > 0.02) {
+            this._prevHighlightOrigin = this.highlightOriginIndex;
+            this._prevHighlightLinks = this.highlightNeighborIndices;
+            this._prevHighlightSet = new Set(this._highlightSet);
+            this._prevHighlightBlend = this._highlightBlend;
+        }
         this.highlightOriginIndex = null;
         this.highlightNeighborIndices = null;
+        this._highlightSet.clear();
+        this._highlightBlend = 0;
+        this.requestRender();
     }
 
     setTelemetryOverlay(enabled) {
@@ -709,17 +749,42 @@ class CanvasRenderer {
             this._dimBlend = dimTarget;
         }
 
-        // Smooth Shift+Hover highlight blend (no harsh flashing)
+        // Smooth Shift+Hover / Discovery Link Scan dual-layer crossfade (zero harsh flashing!)
         const hasHighlightLinks = this.highlightOriginIndex !== null &&
                                   this.highlightNeighborIndices &&
                                   this.highlightNeighborIndices.length > 0;
+        const scanDimTarget = hasHighlightLinks ? 1 : 0;
+        const scanDimDiff = scanDimTarget - this._scanDimBlend;
+        if (Math.abs(scanDimDiff) > 0.003) {
+            this._scanDimBlend += scanDimDiff * (1 - Math.exp(-dt * 2.6));
+            keepAnimating = true;
+        } else {
+            this._scanDimBlend = scanDimTarget;
+        }
+
         const hlTarget = hasHighlightLinks ? 1 : 0;
         const hlDiff = hlTarget - this._highlightBlend;
         if (Math.abs(hlDiff) > 0.003) {
-            this._highlightBlend += hlDiff * (1 - Math.exp(-dt * 5.2));
+            this._highlightBlend += hlDiff * (1 - Math.exp(-dt * 2.9));
             keepAnimating = true;
         } else {
             this._highlightBlend = hlTarget;
+        }
+
+        if (this._prevHighlightOrigin !== null && this._prevHighlightBlend > 0.004) {
+            this._prevHighlightBlend *= Math.exp(-dt * 2.3);
+            if (this._prevHighlightBlend <= 0.005) {
+                this._prevHighlightBlend = 0;
+                this._prevHighlightOrigin = null;
+                this._prevHighlightLinks = null;
+                this._prevHighlightSet.clear();
+            } else {
+                keepAnimating = true;
+            }
+        } else {
+            this._prevHighlightBlend = 0;
+            this._prevHighlightOrigin = null;
+            this._prevHighlightLinks = null;
         }
 
         // Smooth arriving Discovery hero bloom tied gently to flight progress
@@ -812,9 +877,13 @@ class CanvasRenderer {
     _render2D(ctx) {
         const cam = this.camera;
         const tileScreenPx = this.imageSize2D * cam.scale;
-        const hasHighlight = this.highlightOriginIndex !== null &&
-                             this.highlightNeighborIndices &&
-                             this.highlightNeighborIndices.length > 0;
+        const hasActiveHighlight = this.highlightOriginIndex !== null &&
+                                   this.highlightNeighborIndices &&
+                                   this.highlightNeighborIndices.length > 0;
+        const hasPrevHighlight = this._prevHighlightOrigin !== null &&
+                                 this._prevHighlightLinks &&
+                                 this._prevHighlightBlend > 0.005;
+        const hasAnyScan = hasActiveHighlight || hasPrevHighlight || this._scanDimBlend > 0.004;
 
         // FAST PATH: Blit baked 2D World Overview in ONE single drawImage call (zero per-frame ctx.filter!)
         if (
@@ -829,13 +898,10 @@ class CanvasRenderer {
             const dh = b.height * cam.scale;
 
             const effectiveDim = this._dimBlend * this.discoveryDim;
-            const discoveryBgAlpha = (!hasHighlight && effectiveDim > 0.004)
-                ? Math.max(0.05, 1 - effectiveDim)
-                : 1;
-            const bgAlpha = hasHighlight
-                ? (1 - this._highlightBlend * 0.86)
-                : discoveryBgAlpha;
-            const dofBlend = (!hasHighlight && this.dofIntensity > 0 && this._dimBlend > 0.02)
+            const discoveryBgAlpha = effectiveDim > 0.004 ? Math.max(0.05, 1 - effectiveDim) : 1;
+            const scanBgAlpha = this._scanDimBlend > 0.004 ? Math.max(0.12, 1 - this._scanDimBlend * 0.86) : 1;
+            const bgAlpha = Math.min(discoveryBgAlpha, scanBgAlpha);
+            const dofBlend = (!hasActiveHighlight && this.dofIntensity > 0 && this._dimBlend > 0.02)
                 ? Math.min(1, this.dofIntensity * this._dimBlend)
                 : 0;
 
@@ -860,7 +926,7 @@ class CanvasRenderer {
             ctx.restore();
 
             // Draw only active overlays (highlights, selections, favorites, markers, heroes, hover)
-            if (hasHighlight) {
+            if (hasAnyScan) {
                 this._draw2DHighlightOverlay(ctx, cam, tileScreenPx);
             }
             if (this.discoveryTrailPaths.length > 1) {
@@ -938,7 +1004,7 @@ class CanvasRenderer {
             this.drawEntry(entry, false, 0);
         }
 
-        if (hasHighlight) {
+        if (hasAnyScan) {
             this._drawHighlightLinks2D(ctx, cam);
         }
 
@@ -1043,17 +1109,17 @@ class CanvasRenderer {
         }
     }
 
-    _drawHighlightLinks2D(ctx, cam) {
-        const originItem = this.items[this.highlightOriginIndex];
+    _drawHighlightSet2D(ctx, cam, originIdx, links, blend) {
+        if (originIdx === null || !links || blend <= 0.005) return;
+        const originItem = this.items[originIdx];
         if (!originItem) return;
         const ox = (originItem.x || 0) * cam.scale + cam.x;
         const oy = (originItem.y || 0) * cam.scale + cam.y;
-        const blend = Math.max(0.05, this._highlightBlend);
 
         ctx.save();
         let rank = 0;
-        for (const neighbor of this.highlightNeighborIndices) {
-            if (neighbor.idx === this.highlightOriginIndex) continue;
+        for (const neighbor of links) {
+            if (neighbor.idx === originIdx) continue;
             const target = this.items[neighbor.idx];
             if (!target) continue;
             const tx = (target.x || 0) * cam.scale + cam.x;
@@ -1065,21 +1131,38 @@ class CanvasRenderer {
         ctx.restore();
     }
 
+    _drawHighlightLinks2D(ctx, cam) {
+        if (this._prevHighlightOrigin !== null && this._prevHighlightBlend > 0.005) {
+            this._drawHighlightSet2D(ctx, cam, this._prevHighlightOrigin, this._prevHighlightLinks, this._prevHighlightBlend);
+        }
+        if (this.highlightOriginIndex !== null && this._highlightBlend > 0.005) {
+            this._drawHighlightSet2D(ctx, cam, this.highlightOriginIndex, this.highlightNeighborIndices, this._highlightBlend);
+        }
+    }
+
     _draw2DHighlightOverlay(ctx, cam, size) {
         this._drawHighlightLinks2D(ctx, cam);
-        for (const neighbor of this.highlightNeighborIndices) {
-            if (neighbor.idx === this.hoveredItem) continue;
-            const item = this.items[neighbor.idx];
-            if (!item) continue;
-            this.drawEntry({
-                item,
-                index: neighbor.idx,
-                screenX: (item.x || 0) * cam.scale + cam.x,
-                screenY: (item.y || 0) * cam.scale + cam.y,
-                size,
-                depth: 0
-            }, false);
-        }
+        const drawn = new Set();
+        const drawList = (links) => {
+            if (!links) return;
+            for (const neighbor of links) {
+                if (neighbor.idx === this.hoveredItem || drawn.has(neighbor.idx)) continue;
+                drawn.add(neighbor.idx);
+                const item = this.items[neighbor.idx];
+                if (!item) continue;
+                if (this.discoveryFocusPath && item.path === this.discoveryFocusPath) continue;
+                this.drawEntry({
+                    item,
+                    index: neighbor.idx,
+                    screenX: (item.x || 0) * cam.scale + cam.x,
+                    screenY: (item.y || 0) * cam.scale + cam.y,
+                    size,
+                    depth: 0
+                }, false, 0);
+            }
+        };
+        if (this._prevHighlightBlend > 0.005) drawList(this._prevHighlightLinks);
+        if (this._highlightBlend > 0.005) drawList(this.highlightNeighborIndices);
     }
 
     _draw2DOverlayMarkers(ctx, cam, size) {
@@ -1155,8 +1238,10 @@ class CanvasRenderer {
         visible.sort((a, b) => b.depth - a.depth);
         this._visibleEntries = visible;
 
+        const hasAny3DScan = (this.highlightOriginIndex !== null && this.highlightNeighborIndices && this.highlightNeighborIndices.length > 0) ||
+                             (this._prevHighlightOrigin !== null && this._prevHighlightLinks && this._prevHighlightBlend > 0.005);
         let entryByIndex = null;
-        if (this.highlightOriginIndex !== null && this.highlightNeighborIndices && this.highlightNeighborIndices.length > 0) {
+        if (hasAny3DScan) {
             entryByIndex = new Map();
             for (let i = 0; i < visible.length; i++) {
                 entryByIndex.set(visible[i].index, visible[i]);
@@ -1198,13 +1283,14 @@ class CanvasRenderer {
         }
 
         if (entryByIndex) {
-            const origin = entryByIndex.get(this.highlightOriginIndex);
-            if (origin) {
-                const blend = Math.max(0.05, this._highlightBlend);
+            const draw3DScanLayer = (originIdx, links, blend) => {
+                if (originIdx === null || !links || blend <= 0.005) return;
+                const origin = entryByIndex.get(originIdx);
+                if (!origin) return;
                 ctx.save();
                 let rank = 0;
-                for (const neighbor of this.highlightNeighborIndices) {
-                    if (neighbor.idx === this.highlightOriginIndex) continue;
+                for (const neighbor of links) {
+                    if (neighbor.idx === originIdx) continue;
                     const target = entryByIndex.get(neighbor.idx);
                     if (!target) continue;
                     const alpha = Math.max(0.14, Math.min(0.55, neighbor.sim * 0.62)) * blend;
@@ -1212,7 +1298,9 @@ class CanvasRenderer {
                     rank++;
                 }
                 ctx.restore();
-            }
+            };
+            draw3DScanLayer(this._prevHighlightOrigin, this._prevHighlightLinks, this._prevHighlightBlend);
+            draw3DScanLayer(this.highlightOriginIndex, this.highlightNeighborIndices, this._highlightBlend);
         }
 
         if (this.discoveryTrailPaths.length > 1) {
@@ -1496,9 +1584,16 @@ class CanvasRenderer {
         const isShiftHighlightOrigin = this.highlightOriginIndex === index && this._highlightBlend > 0.02;
 
         let opacity = 1;
-        if (item._renderOpacity !== undefined) {
-            // Smoothly blend Shift+Hover opacity instead of harsh snapping
-            opacity = 1 - (1 - item._renderOpacity) * Math.max(0.01, this._highlightBlend);
+        // Silky dual-layer scan highlight opacity (zero hard flashing when moving across nodes!)
+        if (this._scanDimBlend > 0.004 && !isHovered) {
+            const litCurr = this._highlightSet.has(index) ? this._highlightBlend : 0;
+            const litPrev = this._prevHighlightSet.has(index) ? this._prevHighlightBlend : 0;
+            const scanLit = Math.min(1, litCurr + litPrev);
+            const scanBgAlpha = Math.max(0.12, 1 - this._scanDimBlend * 0.86);
+            const scanAlpha = scanBgAlpha + (1 - scanBgAlpha) * scanLit;
+            opacity = Math.min(opacity, scanAlpha);
+        } else if (item._renderOpacity !== undefined) {
+            opacity = item._renderOpacity;
         }
 
         // Smoothly dim non-focused images during Discovery Mode so active/departing heroes glide softly

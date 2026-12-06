@@ -92,6 +92,7 @@ let targetVelRotX = 0.015;
 // Discovery Mode (Context-aware semantic flight from image to image)
 let isDiscoveryActive = false;
 let discoveryPace = 'normal'; // 'slow' | 'normal' | 'fast'
+let discoveryStyle = localStorage.getItem('discoveryStyle') || 'focus'; // 'focus' | 'scan'
 let discoveryTimer = null;
 let discoveryCurrentPath = null;
 let discoveryVisited = [];
@@ -110,6 +111,9 @@ let lastAnimNow = performance.now();
 // Fullscreen & Data Overlay state
 let isFullscreen = false;
 let isDataOverlayEnabled = localStorage.getItem('dataOverlay') === 'true';
+let overlayPreviewMode = localStorage.getItem('overlayPreviewMode') || 'auto'; // 'auto' | 'always'
+let overlayPreviewSize = Math.max(280, Math.min(560, parseInt(localStorage.getItem('overlayPreviewSize') || '360', 10) || 360));
+let highlightClearTimer = null;
 
 // Lightbox state
 let currentLightboxIndex = -1;
@@ -286,6 +290,10 @@ if (renderCanvas) {
 
     renderer.onHover = (item, index) => {
         if (item) {
+            if (highlightClearTimer) {
+                clearTimeout(highlightClearTimer);
+                highlightClearTimer = null;
+            }
             hoveredIndex = index;
             if (!pinnedItem) {
                 renderInspector(item, false);
@@ -296,12 +304,23 @@ if (renderCanvas) {
             }
         } else {
             hoveredIndex = -1;
-            if (!pinnedItem) {
+            if (!pinnedItem && !isDiscoveryActive) {
                 clearInspector();
-                updateDataOverlay(null);
+                if (!isShiftPressed) updateDataOverlay(null);
             }
-            if (isHighlighting) {
-                clearHighlight();
+            if (isHighlighting && !(isDiscoveryActive && discoveryStyle === 'scan')) {
+                if (isShiftPressed) {
+                    // Grace debounce so crossing tiny gaps between tiles never flashes the scan effect
+                    if (highlightClearTimer) clearTimeout(highlightClearTimer);
+                    highlightClearTimer = setTimeout(() => {
+                        highlightClearTimer = null;
+                        if (hoveredIndex === -1 && !(isDiscoveryActive && discoveryStyle === 'scan')) {
+                            clearHighlight();
+                        }
+                    }, 180);
+                } else {
+                    clearHighlight();
+                }
             }
         }
     };
@@ -1161,6 +1180,34 @@ function toggleDataOverlay() {
     updateDataOverlay(activeItem);
 }
 
+function setOverlayPreviewSize(px) {
+    const clamped = Math.max(280, Math.min(560, Math.round(px)));
+    overlayPreviewSize = clamped;
+    localStorage.setItem('overlayPreviewSize', String(clamped));
+    const el = document.getElementById('data-overlay');
+    if (el) {
+        el.style.setProperty('--overlay-width', `${clamped}px`);
+        el.style.setProperty('--overlay-preview-h', `${Math.round(clamped * 0.68)}px`);
+    }
+    const slider = document.getElementById('preview-size-slider');
+    const val = document.getElementById('preview-size-value');
+    if (slider) slider.value = String(clamped);
+    if (val) val.textContent = `${clamped}px`;
+}
+
+function nudgeOverlayPreviewSize(delta) {
+    setOverlayPreviewSize(overlayPreviewSize + delta);
+}
+
+function setOverlayPreviewMode(mode) {
+    overlayPreviewMode = mode === 'always' ? 'always' : 'auto';
+    localStorage.setItem('overlayPreviewMode', overlayPreviewMode);
+    document.getElementById('preview-mode-auto')?.classList.toggle('active', overlayPreviewMode === 'auto');
+    document.getElementById('preview-mode-always')?.classList.toggle('active', overlayPreviewMode === 'always');
+    const activeItem = pinnedItem || (hoveredIndex >= 0 ? currentVisibleImages[hoveredIndex] : null);
+    if (activeItem) updateDataOverlay(activeItem);
+}
+
 function syncDataOverlayUi() {
     const sideBtn = document.getElementById('data-overlay-toggle');
     const hudBtn = document.getElementById('hud-overlay-btn');
@@ -1169,6 +1216,9 @@ function syncDataOverlayUi() {
         sideBtn.classList.toggle('active', isDataOverlayEnabled);
     }
     if (hudBtn) hudBtn.classList.toggle('active', isDataOverlayEnabled);
+    document.getElementById('preview-mode-auto')?.classList.toggle('active', overlayPreviewMode === 'auto');
+    document.getElementById('preview-mode-always')?.classList.toggle('active', overlayPreviewMode === 'always');
+    setOverlayPreviewSize(overlayPreviewSize);
     if (renderer) renderer.setTelemetryOverlay(isDataOverlayEnabled);
 }
 
@@ -1176,7 +1226,7 @@ function updateDataOverlay(item, options = {}) {
     const el = document.getElementById('data-overlay');
     if (!el) return;
 
-    const { forceShow = false, showPreview = false, links = null } = options;
+    const { forceShow = false, showPreview = false, links = null, modeLabel = null } = options;
     const shouldShow = Boolean(item) && (isDataOverlayEnabled || forceShow);
 
     if (dataOverlayHideTimer) {
@@ -1206,8 +1256,13 @@ function updateDataOverlay(item, options = {}) {
     const tagsEl = document.getElementById('data-overlay-tags');
     const palEl = document.getElementById('data-overlay-palette');
 
-    // Focus Preview image on Shift+Hover (or when explicitly requested)
-    const displayPreview = Boolean(showPreview || (isShiftPressed && isHighlighting));
+    // Focus Preview image on Shift+Hover, Discovery Link Scan, or Preview Mode = Always
+    const displayPreview = Boolean(
+        showPreview ||
+        overlayPreviewMode === 'always' ||
+        (isShiftPressed && isHighlighting) ||
+        (isDiscoveryActive && discoveryStyle === 'scan')
+    );
     if (previewWrap && previewImg) {
         if (displayPreview && item.path) {
             const isVid = /\.(mp4|webm)$/i.test(item.path);
@@ -1232,7 +1287,9 @@ function updateDataOverlay(item, options = {}) {
     }
 
     if (ctxEl) {
-        if (displayPreview) {
+        if (modeLabel) {
+            ctxEl.textContent = modeLabel;
+        } else if (isShiftPressed && isHighlighting) {
             ctxEl.textContent = 'SHIFT · LINK SCAN';
         } else if (isDiscoveryActive && discoveryContextText) {
             ctxEl.textContent = discoveryContextText;
@@ -2284,14 +2341,16 @@ function calculateLightness(is3DMode) {
         img.luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     });
 
+    const sorted = [...valid].sort((a, b) => a.luminance - b.luminance);
     if (is3DMode) {
-        valid.forEach(img => {
-            img.zLight = (img.luminance / 255) * 20;
-            img.xLight = img.x !== undefined ? img.x : 0;
-            img.yLight = img.y !== undefined ? img.y : 0;
+        // Crisp integer 3D architectural luminance cube (dark -> light across layers)
+        const side = Math.max(1, Math.ceil(Math.cbrt(sorted.length)));
+        sorted.forEach((img, i) => {
+            img.xLight = i % side;
+            img.yLight = Math.floor(i / side) % side;
+            img.zLight = Math.floor(i / (side * side));
         });
     } else {
-        const sorted = [...valid].sort((a, b) => a.luminance - b.luminance);
         const cols = Math.max(1, Math.ceil(Math.sqrt(sorted.length)));
         sorted.forEach((img, i) => {
             img.xLight = i % cols;
@@ -2893,13 +2952,22 @@ function displayImages(imageList) {
 
     const isOrganic = currentSort === 'semantic' && semanticLayout === 'umap' && !validItems[0]._queryScore;
     const maxRange2D = Math.max(rangeX, rangeY);
-    const uniform2DScale = (currentSort === 'similarity' || isOrganic)
-        ? Math.max(3600 / (maxRange2D + 2), isOrganic ? 90 : MIN_SPACING * 0.6)
-        : null;
-
-    const scaleX = uniform2DScale || Math.max(3600 / (rangeX + 2), MIN_SPACING);
-    const scaleY = uniform2DScale || Math.max(3600 / (rangeY + 2), MIN_SPACING);
-    const scaleZ = Math.max(2600 / (rangeZ + 2), MIN_SPACING);
+    // Uniform architectural Swiss Grid spacing for all grid-based 2D & 3D views (no stretching!)
+    let scaleX, scaleY, scaleZ;
+    if (isOrganic) {
+        const uScale = Math.max(3600 / (maxRange2D + 2), 92);
+        scaleX = uScale;
+        scaleY = uScale;
+        scaleZ = Math.max(2600 / (rangeZ + 2), 92);
+    } else {
+        const gridStep = Math.max(MIN_SPACING, renderer.imageSize2D * 1.38);
+        const targetSpan = is3D ? 2800 : 3600;
+        const maxRange = is3D ? Math.max(rangeX, rangeY, rangeZ) : maxRange2D;
+        const uniformCell = Math.max(targetSpan / (maxRange + 2), gridStep);
+        scaleX = uniformCell;
+        scaleY = uniformCell;
+        scaleZ = uniformCell;
+    }
 
     currentWorldWidth = scaleX * rangeX + MIN_SPACING * 2;
     currentWorldHeight = scaleY * rangeY + MIN_SPACING * 2;
@@ -2945,18 +3013,19 @@ function displayImages(imageList) {
 // SEMANTIC NEIGHBOR HIGHLIGHTING (SHIFT + HOVER)
 // ============================================
 
-function highlightNeighbors(targetIndex) {
+function highlightNeighbors(targetIndex, opts = {}) {
     if (!renderer) return;
     const items = renderer.items;
     const target = items[targetIndex];
     if (!target || (!target.features && !target.visualFeatures)) return;
 
+    if (highlightClearTimer) {
+        clearTimeout(highlightClearTimer);
+        highlightClearTimer = null;
+    }
+
     isHighlighting = true;
     renderer.preloadHero(target.path);
-
-    for (const item of items) {
-        item._renderOpacity = 0.14;
-    }
 
     const scored = [];
     for (let i = 0; i < items.length; i++) {
@@ -2966,30 +3035,33 @@ function highlightNeighbors(targetIndex) {
     }
 
     scored.sort((a, b) => b.sim - a.sim);
-    const topMatches = scored.slice(0, 18);
+    const topMatches = scored.slice(0, 16);
 
-    topMatches.forEach(({ idx }) => {
-        items[idx]._renderOpacity = 1;
-    });
-
+    // Smooth dual-layer crossfade handled directly in CanvasRenderer (zero hard opacity snaps!)
     renderer.setHighlightLinks(targetIndex, topMatches);
     renderer.requestRender();
 
-    // Show Shift+Hover focus preview & linked telemetry nodes in the Sci-Fi overlay
+    // Show Focus Preview & linked telemetry nodes in the Sci-Fi overlay
     const linkedEntries = topMatches
         .filter(m => m.idx !== targetIndex)
         .slice(0, 5)
         .map(m => ({ item: items[m.idx], sim: m.sim }));
-    updateDataOverlay(target, { forceShow: true, showPreview: true, links: linkedEntries });
+    updateDataOverlay(target, {
+        forceShow: true,
+        showPreview: true,
+        links: linkedEntries,
+        modeLabel: opts.fromDiscovery ? (discoveryContextText || 'DISCOVERY · LINK SCAN') : 'SHIFT · LINK SCAN'
+    });
 }
 
 function clearHighlight() {
+    if (highlightClearTimer) {
+        clearTimeout(highlightClearTimer);
+        highlightClearTimer = null;
+    }
     if (!isHighlighting) return;
     isHighlighting = false;
     if (renderer) {
-        for (const item of renderer.items) {
-            delete item._renderOpacity;
-        }
         renderer.clearHighlightLinks();
         renderer.requestRender();
     }
@@ -3413,28 +3485,28 @@ async function sortBySimilarity(sourceList = null) {
 
     scored.sort((a, b) => b.similarity - a.similarity);
 
-    const imagesPerOrbit = 8;
+    // Crisp architectural integer Square-Spiral Grid radiating from reference at (0, 0)
+    let gx = 0, gy = 0;
+    let dx = 1, dy = 0;
+    let segLen = 1, segPassed = 0, turns = 0;
     scored.forEach((img, i) => {
-        if (i === 0) {
-            img.xSim = 0;
-            img.ySim = 0;
-            img.zSim = 0;
-        } else {
-            let orbit = 0;
-            let totalCap = 0;
-            while (totalCap < i) {
-                orbit++;
-                totalCap += imagesPerOrbit * orbit;
-            }
-            const prevCap = (imagesPerOrbit * (orbit - 1) * orbit) / 2;
-            const posInOrbit = i - prevCap - 1;
-            const itemsInOrbit = imagesPerOrbit * orbit;
-            const angle = (posInOrbit / itemsInOrbit) * Math.PI * 2;
-            const radius = orbit * 1.85;
+        img.xSim = gx;
+        img.ySim = gy;
+        const ring = Math.max(Math.abs(gx), Math.abs(gy));
+        img.zSim = Math.floor(ring / 2);
 
-            img.xSim = Math.cos(angle) * radius;
-            img.ySim = Math.sin(angle) * radius;
-            img.zSim = (1 - img.similarity) * 12;
+        if (i < scored.length - 1) {
+            gx += dx;
+            gy += dy;
+            segPassed++;
+            if (segPassed === segLen) {
+                segPassed = 0;
+                const tmp = dx;
+                dx = -dy;
+                dy = tmp;
+                turns++;
+                if (turns % 2 === 0) segLen++;
+            }
         }
     });
 
@@ -3529,12 +3601,22 @@ async function sortByVibeGradient(sourceList = null) {
 
     projected.sort((a, b) => a.vibePosition - b.vibePosition);
 
-    const cols = Math.max(4, Math.min(22, Math.ceil(Math.sqrt(projected.length * 1.4))));
-    projected.forEach((img, i) => {
-        img.xVibe = i % cols;
-        img.yVibe = Math.floor(i / cols);
-        img.zVibe = img.vibePosition * 12;
-    });
+    // Balanced architectural Swiss Grid (2D) & integer lattice cube (3D) from Anchor A -> Anchor B
+    if (is3D) {
+        const side = Math.max(2, Math.ceil(Math.cbrt(projected.length)));
+        projected.forEach((img, i) => {
+            img.xVibe = Math.floor(i / (side * side));
+            img.yVibe = Math.floor(i / side) % side;
+            img.zVibe = i % side;
+        });
+    } else {
+        const cols = Math.max(4, Math.ceil(Math.sqrt(projected.length * 1.3)));
+        projected.forEach((img, i) => {
+            img.xVibe = i % cols;
+            img.yVibe = Math.floor(i / cols);
+            img.zVibe = 0;
+        });
+    }
 
     displayImages(projected);
     if (!is3D) centerMap();
@@ -3827,10 +3909,27 @@ function setDiscoveryPace(pace) {
     });
 }
 
+function setDiscoveryStyle(style) {
+    discoveryStyle = style === 'scan' ? 'scan' : 'focus';
+    localStorage.setItem('discoveryStyle', discoveryStyle);
+    document.getElementById('disc-style-focus')?.classList.toggle('active', discoveryStyle === 'focus');
+    document.getElementById('disc-style-scan')?.classList.toggle('active', discoveryStyle === 'scan');
+
+    if (isDiscoveryActive) {
+        if (discoveryStyle === 'scan' && discoveryCurrentPath) {
+            const idx = currentVisibleImages.findIndex(v => v.path === discoveryCurrentPath);
+            if (idx >= 0) highlightNeighbors(idx, { fromDiscovery: true });
+        } else {
+            clearHighlight();
+            const cur = currentVisibleImages.find(v => v.path === discoveryCurrentPath);
+            if (cur) updateDataOverlay(cur);
+        }
+    }
+}
+
 function updateDiscoveryUi() {
     const sideBtn = document.getElementById('discovery-toggle-btn');
     const sideNext = document.getElementById('discovery-next-btn');
-    const sideCtrl = document.getElementById('discovery-controls');
     const hudBtn = document.getElementById('hud-discover-btn');
     const hudNext = document.getElementById('hud-discover-next');
 
@@ -3839,12 +3938,13 @@ function updateDiscoveryUi() {
         sideBtn.classList.toggle('active', isDiscoveryActive);
     }
     if (sideNext) sideNext.style.display = isDiscoveryActive ? 'inline-block' : 'none';
-    if (sideCtrl) sideCtrl.style.display = isDiscoveryActive ? 'flex' : 'none';
     if (hudBtn) {
         hudBtn.textContent = isDiscoveryActive ? '■ DISCOVER' : '▶ DISCOVER';
         hudBtn.classList.toggle('active', isDiscoveryActive);
     }
     if (hudNext) hudNext.style.display = isDiscoveryActive ? 'inline-block' : 'none';
+    document.getElementById('disc-style-focus')?.classList.toggle('active', discoveryStyle === 'focus');
+    document.getElementById('disc-style-scan')?.classList.toggle('active', discoveryStyle === 'scan');
     updateHudHint();
 }
 
@@ -3897,6 +3997,7 @@ function stopDiscoveryMode(silent = false) {
         renderer.setDiscoveryTrail([]);
         renderer.setDiscoveryFocus(null);
     }
+    if (isHighlighting) clearHighlight();
     updateDiscoveryUi();
     if (!silent) showToast('Discovery Mode stopped');
 }
@@ -4027,8 +4128,18 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
     }
     updateHudHint();
 
-    // Update lightweight overlay immediately without blocking takeoff with heavy Inspector neighbor math
-    updateDataOverlay(target);
+    // In Link Scan style, trigger the Shift+Hover-style circuit web & preview right away (silky crossfade!)
+    if (discoveryStyle === 'scan') {
+        const targetIdx = currentVisibleImages.findIndex(v => v.path === target.path);
+        if (targetIdx >= 0) {
+            highlightNeighbors(targetIdx, { fromDiscovery: true });
+        } else {
+            updateDataOverlay(target);
+        }
+    } else {
+        // Update lightweight overlay immediately without blocking takeoff with heavy Inspector neighbor math
+        updateDataOverlay(target);
+    }
 
     const { flightMs: baseFlightMs, dwellMs } = getDiscoveryTimings();
     smoothZoom = null;
@@ -4040,6 +4151,11 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
         if (renderer) renderer.setDiscoveryFlightProgress(1);
         // Sync full Inspector after smooth landing (zero takeoff frame drop!)
         pinSelection(target);
+        // Re-apply scan overlay if Discovery Link Scan is active so linked nodes stay visible
+        if (discoveryStyle === 'scan') {
+            const targetIdx = currentVisibleImages.findIndex(v => v.path === target.path);
+            if (targetIdx >= 0) highlightNeighbors(targetIdx, { fromDiscovery: true });
+        }
         discoveryTimer = setTimeout(() => {
             if (isDiscoveryActive) discoveryNextHop();
         }, dwellMs);
@@ -4047,9 +4163,9 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
 
     if (is3D) {
         const zScale = renderer ? renderer.zScale : 1;
-        // Gentle, calm camera angle drift relative to CURRENT orientation (never spins 180°!)
-        const nextRotX = Math.max(-22, Math.min(22, rotX + (Math.random() - 0.5) * 9));
-        const nextRotY = rotY + (Math.random() - 0.5) * 14;
+        // Keep 3D camera orientation locked & architectural (zero random twisting or wobble!)
+        const nextRotX = rotX;
+        const nextRotY = rotY;
 
         const rx = (nextRotX * Math.PI) / 180;
         const ry = (nextRotY * Math.PI) / 180;
@@ -4063,7 +4179,7 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
         const z2 = ty * Math.sin(rx) + z1 * Math.cos(rx);
 
         // Consistent close foreground framing so focused hero is big and crisp
-        const desiredDepth = 300;
+        const desiredDepth = discoveryStyle === 'scan' ? 420 : 300;
         const targetCamZ = Math.max(220, Math.min(8500, desiredDepth - z2));
         const actualDepth = Math.max(200, z2 + targetCamZ);
         const pScale = 1100 / actualDepth;
@@ -4074,12 +4190,10 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
         const distFactor = Math.max(0.85, Math.min(2.1, 0.85 + travel3D / 1400));
         const flightMs = Math.round(baseFlightMs * distFactor);
 
-        // Proportional gentle Bezier arc (subtle on short hops, graceful pullback on long bridges)
-        const curveSign = Math.random() > 0.5 ? 1 : -1;
-        const lateralArc = Math.min(140, travel3D * 0.1);
-        const pullbackZ = Math.min(460, 120 + travel3D * 0.22);
-        const ctrlTX = (transX + toTX) * 0.5 + curveSign * lateralArc;
-        const ctrlTY = (transY + toTY) * 0.5 - Math.min(70, travel3D * 0.05);
+        // Clean straight rail glide (zero sideways wobble; subtle straight Z breath only on longer hops)
+        const pullbackZ = travel3D > 350 ? Math.min(260, travel3D * 0.14) : 0;
+        const ctrlTX = (transX + toTX) * 0.5;
+        const ctrlTY = (transY + toTY) * 0.5;
         const ctrlZ = Math.max(camZ, targetCamZ) + pullbackZ;
 
         camAnim = {
@@ -4100,8 +4214,9 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
         const cx = bounds.left + bounds.width / 2;
         const cy = bounds.top + bounds.height / 2;
         const tileBase = renderer ? renderer.imageSize2D : 84;
-        // Generous focused landing scale (combined with 2.25x hero bloom -> crisp prominent centerpiece)
-        const targetScale = Math.max(2.6, Math.min(4.6, (bounds.height * 0.36) / Math.max(tileBase, 48)));
+        // In Scan style, keep slight extra context around target so radiating circuit links shine
+        const vpFactor = discoveryStyle === 'scan' ? 0.24 : 0.36;
+        const targetScale = Math.max(1.8, Math.min(4.6, (bounds.height * vpFactor) / Math.max(tileBase, 48)));
         const startWorldX = (cx - pointX) / Math.max(scale, 0.01);
         const startWorldY = (cy - pointY) / Math.max(scale, 0.01);
         const endWorldX = target.x || 0;
@@ -4114,17 +4229,14 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
         const distFactor = Math.max(0.85, Math.min(2.15, 0.85 + travelDist / 1600));
         const flightMs = Math.round(baseFlightMs * distFactor);
 
-        // Subtle organic lateral curve perpendicular to path
-        const swaySign = Math.random() > 0.5 ? 1 : -1;
-        const swayAmp = Math.min(160, travelDist * 0.11) * swaySign;
-        const invDist = travelDist > 1 ? 1 / travelDist : 0;
-        const ctrlWX = (startWorldX + endWorldX) * 0.5 + (-dy * invDist) * swayAmp;
-        const ctrlWY = (startWorldY + endWorldY) * 0.5 + (dx * invDist) * swayAmp;
+        // Razor-clean straight axial glide (zero random sideways sway!)
+        const ctrlWX = (startWorldX + endWorldX) * 0.5;
+        const ctrlWY = (startWorldY + endWorldY) * 0.5;
 
-        // Gentle altitude pullback only proportional to distance (keeps context readable without diving to 0.38!)
-        const minMidScale = travelDist > 220
-            ? Math.max(0.58, Math.min(targetScale * 0.82, 1280 / Math.max(travelDist, 1)))
-            : targetScale * 0.92;
+        // Gentle altitude pullback only on longer hops so grid stays crisp and readable
+        const minMidScale = travelDist > 360
+            ? Math.max(0.68, Math.min(targetScale * 0.86, 1450 / Math.max(travelDist, 1)))
+            : targetScale * 0.96;
 
         camAnim = {
             elapsed: 0,
@@ -4215,24 +4327,8 @@ function animationLoop(now) {
             if (done) done();
         }
     } else if (isDiscoveryActive && !isDragging) {
-        // Ultra-calm organic breathing while dwelling on the landed hero image
+        // Calm architectural stillness while dwelling on the landed image (zero wobbling or drift!)
         discoveryDwellPhase += dt;
-        if (is3D) {
-            rotY += Math.sin(discoveryDwellPhase * 0.55) * dt * 0.55;
-            rotX += Math.cos(discoveryDwellPhase * 0.45) * dt * 0.25;
-            camZ = Math.max(220, camZ - dt * 5);
-            moved = true;
-        } else {
-            const bounds = getVisibleCanvasBounds();
-            const cx = bounds.left + bounds.width / 2;
-            const cy = bounds.top + bounds.height / 2;
-            const worldX = (cx - pointX) / scale;
-            const worldY = (cy - pointY) / scale;
-            scale = Math.min(5.0, scale * (1 + dt * 0.011));
-            pointX = cx - worldX * scale;
-            pointY = cy - worldY * scale;
-            moved = true;
-        }
     } else {
         // Smooth exponentially-damped wheel zoom
         if (smoothZoom) {
@@ -5028,7 +5124,16 @@ function closeStartPopup(openSelectionIfEmpty = true) {
         });
     }
 
+    const previewSizeSlider = document.getElementById('preview-size-slider');
+    if (previewSizeSlider) {
+        previewSizeSlider.value = String(overlayPreviewSize);
+        previewSizeSlider.addEventListener('input', (e) => {
+            setOverlayPreviewSize(parseInt(e.target.value, 10));
+        });
+    }
+
     syncDataOverlayUi();
+    updateDiscoveryUi();
     if (isElectron && window.electronAPI.onFullscreenChanged) {
         window.electronAPI.onFullscreenChanged(({ isFullscreen: active }) => syncFullscreenUi(active));
     }

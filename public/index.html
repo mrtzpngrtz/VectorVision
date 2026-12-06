@@ -34,13 +34,13 @@
                     </div>
                 </div>
 
-                <!-- DISPLAY & LAYOUT -->
+                <!-- VIEW & CAMERA -->
                 <div class="sidebar-section">
-                    <div class="section-label collapsible" onclick="toggleSidebarSection('display-content')">
-                        <span>DISPLAY</span>
+                    <div class="section-label collapsible" onclick="toggleSidebarSection('view-content')">
+                        <span>VIEW &amp; CAMERA</span>
                         <span class="chevron">▾</span>
                     </div>
-                    <div id="display-content" class="section-content">
+                    <div id="view-content" class="section-content">
                         <div class="segmented-control">
                             <button onclick="setViewMode(false)" id="view-2d" class="seg-btn active">2D Flat</button>
                             <button onclick="setViewMode(true)" id="view-3d" class="seg-btn">3D Space</button>
@@ -60,16 +60,7 @@
                             </div>
                         </div>
 
-                        <div class="control-inline" title="Optical Depth of Field blur on out-of-focus images">
-                            <span class="micro-label">DOF BLUR</span>
-                            <input type="range" id="dof-slider" min="0" max="100" step="5" value="45">
-                            <span id="dof-value" class="mono-val">45%</span>
-                        </div>
-
-                        <div class="btn-row">
-                            <button id="data-overlay-toggle" onclick="toggleDataOverlay()" class="secondary-btn compact" title="Show sleek live metadata overlay on canvas [O]">Overlay: OFF</button>
-                            <button id="fullscreen-toggle-btn" onclick="toggleFullscreenMode()" class="secondary-btn compact" title="Toggle native fullscreen [F11]">Fullscreen</button>
-                        </div>
+                        <button id="fullscreen-toggle-btn" onclick="toggleFullscreenMode()" class="secondary-btn compact" style="width:100%;" title="Toggle native fullscreen [F11]">Fullscreen</button>
 
                         <div id="view-presets" class="sub-panel" style="display:none;">
                             <div class="control-inline">
@@ -88,35 +79,13 @@
                                 <button onclick="reset3DView()" class="secondary-btn compact" title="Reset 3D camera">Reset</button>
                             </div>
                         </div>
-
-                        <div class="sub-panel">
-                            <div class="btn-row">
-                                <button id="discovery-toggle-btn" onclick="toggleDiscoveryMode()" class="secondary-btn compact" title="Fly from image to image along semantic context [D]">▶ Discovery Mode</button>
-                                <button id="discovery-next-btn" onclick="discoveryNextHop()" class="secondary-btn compact" style="flex:0 0 auto; display:none;" title="Jump to next image [→]">Next ›</button>
-                            </div>
-                            <div id="discovery-controls" style="display:none; flex-direction: column; gap: 6px;">
-                                <div class="control-inline">
-                                    <span class="micro-label">PACE</span>
-                                    <div class="segmented-control mini">
-                                        <button onclick="setDiscoveryPace('slow')" id="pace-slow" class="seg-btn">Slow</button>
-                                        <button onclick="setDiscoveryPace('normal')" id="pace-normal" class="seg-btn active">Med</button>
-                                        <button onclick="setDiscoveryPace('fast')" id="pace-fast" class="seg-btn">Fast</button>
-                                    </div>
-                                </div>
-                                <div class="control-inline" title="Dim background images during Discovery Mode">
-                                    <span class="micro-label">DIM BG</span>
-                                    <input type="range" id="discovery-dim-slider" min="0" max="95" step="5" value="82">
-                                    <span id="discovery-dim-value" class="mono-val">82%</span>
-                                </div>
-                            </div>
-                        </div>
                     </div>
                 </div>
 
-                <!-- SORTING -->
+                <!-- SORTING & LAYOUT -->
                 <div class="sidebar-section">
                     <div class="section-label collapsible" onclick="toggleSidebarSection('sorting-content')">
-                        <span>SORTING</span>
+                        <span>SORTING &amp; LAYOUT</span>
                         <span class="chevron">▾</span>
                     </div>
                     <div id="sorting-content" class="section-content">
@@ -156,6 +125,74 @@
                             <div id="vibe-anchor-start" class="mode-info-text">A: None (Right-click → Vibe A)</div>
                             <div id="vibe-anchor-end" class="mode-info-text">B: None (Right-click → Vibe B)</div>
                             <button onclick="clearVibeAnchors()" class="secondary-btn compact" style="width:100%; margin-top: 4px;">Clear Anchors</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- DISCOVERY MODE -->
+                <div class="sidebar-section">
+                    <div class="section-label collapsible" onclick="toggleSidebarSection('discovery-section-content')">
+                        <span>DISCOVERY</span>
+                        <span class="chevron">▾</span>
+                    </div>
+                    <div id="discovery-section-content" class="section-content">
+                        <div class="btn-row">
+                            <button id="discovery-toggle-btn" onclick="toggleDiscoveryMode()" class="secondary-btn compact" title="Fly calmly from image to image along semantic context [D]">▶ Discovery Mode</button>
+                            <button id="discovery-next-btn" onclick="discoveryNextHop()" class="secondary-btn compact" style="flex:0 0 auto; display:none;" title="Jump to next image [→]">Next ›</button>
+                        </div>
+
+                        <div class="control-inline" title="Choose between focused hero view or Shift+Hover-style circuit link scan">
+                            <span class="micro-label">STYLE</span>
+                            <div class="segmented-control mini">
+                                <button onclick="setDiscoveryStyle('focus')" id="disc-style-focus" class="seg-btn active">Focus</button>
+                                <button onclick="setDiscoveryStyle('scan')" id="disc-style-scan" class="seg-btn">Link Scan</button>
+                            </div>
+                        </div>
+
+                        <div class="control-inline">
+                            <span class="micro-label">PACE</span>
+                            <div class="segmented-control mini">
+                                <button onclick="setDiscoveryPace('slow')" id="pace-slow" class="seg-btn">Slow</button>
+                                <button onclick="setDiscoveryPace('normal')" id="pace-normal" class="seg-btn active">Med</button>
+                                <button onclick="setDiscoveryPace('fast')" id="pace-fast" class="seg-btn">Fast</button>
+                            </div>
+                        </div>
+
+                        <div class="control-inline" title="Dim background images during Discovery Mode">
+                            <span class="micro-label">DIM BG</span>
+                            <input type="range" id="discovery-dim-slider" min="0" max="95" step="5" value="82">
+                            <span id="discovery-dim-value" class="mono-val">82%</span>
+                        </div>
+
+                        <div class="control-inline" title="Optical Depth of Field blur on out-of-focus images">
+                            <span class="micro-label">DOF BLUR</span>
+                            <input type="range" id="dof-slider" min="0" max="100" step="5" value="45">
+                            <span id="dof-value" class="mono-val">45%</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- OVERLAY & TELEMETRY -->
+                <div class="sidebar-section">
+                    <div class="section-label collapsible" onclick="toggleSidebarSection('overlay-section-content')">
+                        <span>OVERLAY &amp; TELEMETRY</span>
+                        <span class="chevron">▾</span>
+                    </div>
+                    <div id="overlay-section-content" class="section-content">
+                        <button id="data-overlay-toggle" onclick="toggleDataOverlay()" class="secondary-btn compact" style="width:100%;" title="Toggle minimal Sci-Fi telemetry HUD & coordinates [O]">Overlay: OFF</button>
+
+                        <div class="control-inline" title="Auto shows preview on Shift+Hover & Link Scan; Always shows preview whenever overlay is visible">
+                            <span class="micro-label">PREVIEW</span>
+                            <div class="segmented-control mini">
+                                <button onclick="setOverlayPreviewMode('auto')" id="preview-mode-auto" class="seg-btn active">Auto</button>
+                                <button onclick="setOverlayPreviewMode('always')" id="preview-mode-always" class="seg-btn">Always</button>
+                            </div>
+                        </div>
+
+                        <div class="control-inline" title="Scale overlay preview card size">
+                            <span class="micro-label">SIZE</span>
+                            <input type="range" id="preview-size-slider" min="280" max="560" step="20" value="360">
+                            <span id="preview-size-value" class="mono-val">360px</span>
                         </div>
                     </div>
                 </div>
@@ -255,6 +292,10 @@
                 <div id="data-overlay-preview" class="data-overlay-preview" style="display: none;">
                     <img id="data-overlay-preview-img" alt="Focus preview">
                     <span class="data-overlay-preview-badge">FOCUS // PREVIEW</span>
+                    <div class="data-overlay-scale-ctrls">
+                        <button onclick="nudgeOverlayPreviewSize(-40)" title="Smaller preview">−</button>
+                        <button onclick="nudgeOverlayPreviewSize(40)" title="Larger preview">+</button>
+                    </div>
                 </div>
 
                 <div class="data-overlay-top">
