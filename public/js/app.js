@@ -93,6 +93,7 @@ let targetVelRotX = 0.015;
 let isDiscoveryActive = false;
 let discoveryPace = 'normal'; // 'slow' | 'normal' | 'fast'
 let discoveryStyle = localStorage.getItem('discoveryStyle') || 'focus'; // 'focus' | 'scan'
+let discoveryZoom = Math.max(40, Math.min(200, parseInt(localStorage.getItem('discoveryZoom') || '100', 10) || 100));
 let discoveryTimer = null;
 let discoveryCurrentPath = null;
 let discoveryVisited = [];
@@ -110,9 +111,11 @@ let lastAnimNow = performance.now();
 
 // Fullscreen & Data Overlay state
 let isFullscreen = false;
+let uiHiddenBeforeFullscreen = null;
 let isDataOverlayEnabled = localStorage.getItem('dataOverlay') === 'true';
 let overlayPreviewMode = localStorage.getItem('overlayPreviewMode') || 'auto'; // 'auto' | 'always'
-let overlayPreviewSize = Math.max(280, Math.min(560, parseInt(localStorage.getItem('overlayPreviewSize') || '360', 10) || 360));
+let overlayPreviewSize = Math.max(260, Math.min(640, parseInt(localStorage.getItem('overlayPreviewSize') || '360', 10) || 360));
+let overlayPreviewHeight = parseInt(localStorage.getItem('overlayPreviewHeight') || '0', 10) || 0;
 let highlightClearTimer = null;
 
 // Lightbox state
@@ -1130,6 +1133,15 @@ async function cancelActiveAnalysis() {
 // UI TOGGLES & CONTROLS
 // ============================================
 
+function setSidebarTab(tab) {
+    const valid = ['explore', 'view', 'discover'].includes(tab) ? tab : 'explore';
+    localStorage.setItem('sidebarTab', valid);
+    ['explore', 'view', 'discover'].forEach(t => {
+        document.getElementById(`stab-${t}`)?.classList.toggle('active', t === valid);
+        document.getElementById(`stab-panel-${t}`)?.classList.toggle('active', t === valid);
+    });
+}
+
 function toggleSidebarSection(id) {
     const el = document.getElementById(id);
     if (!el) return;
@@ -1139,11 +1151,14 @@ function toggleSidebarSection(id) {
     if (chevron) chevron.style.transform = isHidden ? 'rotate(0deg)' : 'rotate(-90deg)';
 }
 
-function toggleUI() {
-    document.body.classList.toggle('ui-hidden');
-    const isHidden = document.body.classList.contains('ui-hidden');
+function setUiHidden(hidden) {
+    document.body.classList.toggle('ui-hidden', Boolean(hidden));
     const btn = document.getElementById('sidebar-hide-btn');
-    if (btn) btn.textContent = isHidden ? 'Show UI' : 'Hide UI';
+    if (btn) btn.textContent = hidden ? 'Show UI' : 'Hide UI';
+}
+
+function toggleUI() {
+    setUiHidden(!document.body.classList.contains('ui-hidden'));
 }
 
 async function toggleFullscreenMode() {
@@ -1160,14 +1175,27 @@ async function toggleFullscreenMode() {
 }
 
 function syncFullscreenUi(active) {
-    isFullscreen = active;
+    const prev = isFullscreen;
+    isFullscreen = Boolean(active);
+
+    // Automatically hide UI when entering fullscreen and restore previous state on exit
+    if (isFullscreen && !prev) {
+        uiHiddenBeforeFullscreen = document.body.classList.contains('ui-hidden');
+        setUiHidden(true);
+    } else if (!isFullscreen && prev) {
+        if (uiHiddenBeforeFullscreen !== null) {
+            setUiHidden(uiHiddenBeforeFullscreen);
+            uiHiddenBeforeFullscreen = null;
+        }
+    }
+
     const sideBtn = document.getElementById('fullscreen-toggle-btn');
     const hudBtn = document.getElementById('hud-fullscreen-btn');
     if (sideBtn) {
-        sideBtn.textContent = active ? 'Exit Full' : 'Fullscreen';
-        sideBtn.classList.toggle('active', active);
+        sideBtn.textContent = isFullscreen ? 'Exit Full' : 'Fullscreen';
+        sideBtn.classList.toggle('active', isFullscreen);
     }
-    if (hudBtn) hudBtn.classList.toggle('active', active);
+    if (hudBtn) hudBtn.classList.toggle('active', isFullscreen);
 }
 
 let dataOverlayHideTimer = null;
@@ -1180,23 +1208,147 @@ function toggleDataOverlay() {
     updateDataOverlay(activeItem);
 }
 
-function setOverlayPreviewSize(px) {
-    const clamped = Math.max(280, Math.min(560, Math.round(px)));
-    overlayPreviewSize = clamped;
-    localStorage.setItem('overlayPreviewSize', String(clamped));
+function setOverlayPreviewSize(px, customHeight = null) {
+    const clampedW = Math.max(260, Math.min(640, Math.round(px)));
+    overlayPreviewSize = clampedW;
+    localStorage.setItem('overlayPreviewSize', String(clampedW));
+
+    const previewH = customHeight !== null
+        ? Math.max(120, Math.min(620, Math.round(customHeight)))
+        : Math.round(clampedW * 0.68);
+    overlayPreviewHeight = customHeight !== null ? previewH : 0;
+    if (overlayPreviewHeight > 0) localStorage.setItem('overlayPreviewHeight', String(overlayPreviewHeight));
+    else localStorage.removeItem('overlayPreviewHeight');
+
     const el = document.getElementById('data-overlay');
     if (el) {
-        el.style.setProperty('--overlay-width', `${clamped}px`);
-        el.style.setProperty('--overlay-preview-h', `${Math.round(clamped * 0.68)}px`);
+        el.style.setProperty('--overlay-width', `${clampedW}px`);
+        el.style.setProperty('--overlay-preview-h', `${previewH}px`);
     }
     const slider = document.getElementById('preview-size-slider');
     const val = document.getElementById('preview-size-value');
-    if (slider) slider.value = String(clamped);
-    if (val) val.textContent = `${clamped}px`;
+    if (slider) slider.value = String(clampedW);
+    if (val) val.textContent = `${clampedW}px`;
 }
 
 function nudgeOverlayPreviewSize(delta) {
-    setOverlayPreviewSize(overlayPreviewSize + delta);
+    setOverlayPreviewSize(overlayPreviewSize + delta, null);
+}
+
+function resetOverlayWindow() {
+    localStorage.removeItem('overlayPos');
+    localStorage.removeItem('overlayPreviewHeight');
+    overlayPreviewHeight = 0;
+    const el = document.getElementById('data-overlay');
+    if (el) {
+        el.classList.remove('custom-pos');
+        el.style.left = '';
+        el.style.top = '';
+        el.style.bottom = '';
+    }
+    setOverlayPreviewSize(360, null);
+    showToast('Preview window reset');
+}
+
+function initOverlayWindowInteraction() {
+    const el = document.getElementById('data-overlay');
+    if (!el || el.dataset.interactiveBound) return;
+    el.dataset.interactiveBound = '1';
+
+    // Restore custom position if previously dragged
+    try {
+        const saved = JSON.parse(localStorage.getItem('overlayPos') || 'null');
+        if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+            const maxX = Math.max(12, window.innerWidth - 180);
+            const maxY = Math.max(12, window.innerHeight - 120);
+            el.style.left = `${Math.max(8, Math.min(maxX, saved.x))}px`;
+            el.style.top = `${Math.max(8, Math.min(maxY, saved.y))}px`;
+            el.style.bottom = 'auto';
+            el.classList.add('custom-pos');
+        }
+    } catch (_) {}
+
+    // Prevent canvas pan/zoom when interacting with preview window
+    el.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+
+    let mode = null; // 'drag' | 'tl' | 'tr' | 'bl' | 'br'
+    let startX = 0, startY = 0;
+    let startLeft = 0, startTop = 0, startW = 360, startH = 245, startBoxH = 320;
+
+    el.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest('button')) return;
+        e.stopPropagation();
+        e.preventDefault();
+
+        const rect = el.getBoundingClientRect();
+        const parentRect = (el.offsetParent || document.body).getBoundingClientRect();
+        const previewEl = document.getElementById('data-overlay-preview');
+
+        startX = e.clientX;
+        startY = e.clientY;
+        startLeft = rect.left - parentRect.left;
+        startTop = rect.top - parentRect.top;
+        startW = rect.width;
+        startBoxH = rect.height;
+        startH = previewEl && previewEl.offsetHeight > 0 ? previewEl.offsetHeight : Math.round(startW * 0.68);
+
+        // Lock current position into top/left coordinates before moving/resizing
+        el.style.left = `${startLeft}px`;
+        el.style.top = `${startTop}px`;
+        el.style.bottom = 'auto';
+        el.classList.add('custom-pos');
+
+        const corner = e.target.closest('.overlay-corner');
+        mode = corner ? (corner.dataset.resize || 'br') : 'drag';
+        el.classList.add(mode === 'drag' ? 'dragging' : 'resizing');
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        if (!mode) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        const parentRect = (el.offsetParent || document.body).getBoundingClientRect();
+
+        if (mode === 'drag') {
+            const nx = Math.max(8, Math.min(parentRect.width - startW - 8, startLeft + dx));
+            const ny = Math.max(8, Math.min(parentRect.height - startBoxH - 8, startTop + dy));
+            el.style.left = `${nx}px`;
+            el.style.top = `${ny}px`;
+            return;
+        }
+
+        // 4-corner resize keeping the opposite corner anchored like a native window
+        const growRight = mode === 'tr' || mode === 'br';
+        const growBottom = mode === 'bl' || mode === 'br';
+
+        const rawW = growRight ? (startW + dx) : (startW - dx);
+        const newW = Math.max(260, Math.min(640, Math.round(rawW)));
+        const deltaW = newW - startW;
+
+        const rawH = growBottom ? (startH + dy) : (startH - dy);
+        const newH = Math.max(120, Math.min(620, Math.round(rawH)));
+        const deltaH = newH - startH;
+
+        if (!growRight) {
+            el.style.left = `${Math.max(8, startLeft - deltaW)}px`;
+        }
+        if (!growBottom) {
+            el.style.top = `${Math.max(8, startTop - deltaH)}px`;
+        }
+        setOverlayPreviewSize(newW, newH);
+    });
+
+    window.addEventListener('mouseup', () => {
+        if (!mode) return;
+        el.classList.remove('dragging', 'resizing');
+        const curLeft = parseFloat(el.style.left);
+        const curTop = parseFloat(el.style.top);
+        if (Number.isFinite(curLeft) && Number.isFinite(curTop)) {
+            localStorage.setItem('overlayPos', JSON.stringify({ x: Math.round(curLeft), y: Math.round(curTop) }));
+        }
+        mode = null;
+    });
 }
 
 function setOverlayPreviewMode(mode) {
@@ -1218,7 +1370,7 @@ function syncDataOverlayUi() {
     if (hudBtn) hudBtn.classList.toggle('active', isDataOverlayEnabled);
     document.getElementById('preview-mode-auto')?.classList.toggle('active', overlayPreviewMode === 'auto');
     document.getElementById('preview-mode-always')?.classList.toggle('active', overlayPreviewMode === 'always');
-    setOverlayPreviewSize(overlayPreviewSize);
+    setOverlayPreviewSize(overlayPreviewSize, overlayPreviewHeight > 0 ? overlayPreviewHeight : null);
     if (renderer) renderer.setTelemetryOverlay(isDataOverlayEnabled);
 }
 
@@ -4178,9 +4330,11 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
         const y1 = ty * Math.cos(rx) - z1 * Math.sin(rx);
         const z2 = ty * Math.sin(rx) + z1 * Math.cos(rx);
 
-        // Consistent close foreground framing so focused hero is big and crisp
-        const desiredDepth = discoveryStyle === 'scan' ? 420 : 300;
-        const targetCamZ = Math.max(220, Math.min(8500, desiredDepth - z2));
+        // Consistent foreground framing scaled by user's Discovery Zoom slider (40%..200%)
+        const zoomMult = Math.max(0.4, Math.min(2.0, discoveryZoom / 100));
+        const baseDepth = discoveryStyle === 'scan' ? 420 : 300;
+        const desiredDepth = baseDepth / zoomMult;
+        const targetCamZ = Math.max(200, Math.min(8500, desiredDepth - z2));
         const actualDepth = Math.max(200, z2 + targetCamZ);
         const pScale = 1100 / actualDepth;
         const toTX = -x1 * pScale;
@@ -4215,8 +4369,10 @@ function flyToDiscoveryItem(target, prevItem, similarity) {
         const cy = bounds.top + bounds.height / 2;
         const tileBase = renderer ? renderer.imageSize2D : 84;
         // In Scan style, keep slight extra context around target so radiating circuit links shine
+        const zoomMult = Math.max(0.4, Math.min(2.0, discoveryZoom / 100));
         const vpFactor = discoveryStyle === 'scan' ? 0.24 : 0.36;
-        const targetScale = Math.max(1.8, Math.min(4.6, (bounds.height * vpFactor) / Math.max(tileBase, 48)));
+        const baseTargetScale = Math.max(1.8, Math.min(4.6, (bounds.height * vpFactor) / Math.max(tileBase, 48)));
+        const targetScale = Math.max(0.65, Math.min(7.5, baseTargetScale * zoomMult));
         const startWorldX = (cx - pointX) / Math.max(scale, 0.01);
         const startWorldY = (cy - pointY) / Math.max(scale, 0.01);
         const endWorldX = target.x || 0;
@@ -4326,11 +4482,12 @@ function animationLoop(now) {
             camAnim = null;
             if (done) done();
         }
-    } else if (isDiscoveryActive && !isDragging) {
-        // Calm architectural stillness while dwelling on the landed image (zero wobbling or drift!)
-        discoveryDwellPhase += dt;
     } else {
-        // Smooth exponentially-damped wheel zoom
+        if (isDiscoveryActive && !isDragging) {
+            // Calm architectural stillness while dwelling on the landed image (zero wobbling or drift!)
+            discoveryDwellPhase += dt;
+        }
+        // Smooth exponentially-damped wheel & live Discovery zoom
         if (smoothZoom) {
             const k = 1 - Math.exp(-dt * 14);
             if (is3D && smoothZoom.targetCamZ !== undefined) {
@@ -5124,14 +5281,56 @@ function closeStartPopup(openSelectionIfEmpty = true) {
         });
     }
 
+    const discoveryZoomSlider = document.getElementById('discovery-zoom-slider');
+    const discoveryZoomVal = document.getElementById('discovery-zoom-value');
+    if (discoveryZoomSlider) {
+        discoveryZoomSlider.value = String(discoveryZoom);
+        if (discoveryZoomVal) discoveryZoomVal.textContent = `${discoveryZoom}%`;
+        discoveryZoomSlider.addEventListener('input', (e) => {
+            discoveryZoom = Math.max(40, Math.min(200, parseInt(e.target.value, 10) || 100));
+            localStorage.setItem('discoveryZoom', String(discoveryZoom));
+            if (discoveryZoomVal) discoveryZoomVal.textContent = `${discoveryZoom}%`;
+
+            // Live-apply zoom smoothly if Discovery is currently landed on an image
+            if (isDiscoveryActive && !camAnim && discoveryCurrentPath) {
+                const cur = currentVisibleImages.find(v => v.path === discoveryCurrentPath);
+                if (cur) {
+                    const zoomMult = discoveryZoom / 100;
+                    if (is3D) {
+                        const zScale = renderer ? renderer.zScale : 1;
+                        const rx = (rotX * Math.PI) / 180;
+                        const ry = (rotY * Math.PI) / 180;
+                        const tx = cur.x3 || 0, ty = cur.y3 || 0, tz = (cur.z3 || 0) * zScale;
+                        const z1 = tx * Math.sin(ry) + tz * Math.cos(ry);
+                        const z2 = ty * Math.sin(rx) + z1 * Math.cos(rx);
+                        const baseDepth = discoveryStyle === 'scan' ? 420 : 300;
+                        const newCamZ = Math.max(200, Math.min(8500, (baseDepth / zoomMult) - z2));
+                        smoothZoom = { targetCamZ: newCamZ };
+                    } else {
+                        const bounds = getVisibleCanvasBounds();
+                        const cx = bounds.left + bounds.width / 2;
+                        const cy = bounds.top + bounds.height / 2;
+                        const tileBase = renderer ? renderer.imageSize2D : 84;
+                        const vpFactor = discoveryStyle === 'scan' ? 0.24 : 0.36;
+                        const baseTargetScale = Math.max(1.8, Math.min(4.6, (bounds.height * vpFactor) / Math.max(tileBase, 48)));
+                        const newScale = Math.max(0.65, Math.min(7.5, baseTargetScale * zoomMult));
+                        smoothZoom = { targetScale: newScale, anchorX: cx, anchorY: cy, worldX: cur.x || 0, worldY: cur.y || 0 };
+                    }
+                }
+            }
+        });
+    }
+
     const previewSizeSlider = document.getElementById('preview-size-slider');
     if (previewSizeSlider) {
         previewSizeSlider.value = String(overlayPreviewSize);
         previewSizeSlider.addEventListener('input', (e) => {
-            setOverlayPreviewSize(parseInt(e.target.value, 10));
+            setOverlayPreviewSize(parseInt(e.target.value, 10), null);
         });
     }
 
+    setSidebarTab(localStorage.getItem('sidebarTab') || 'explore');
+    initOverlayWindowInteraction();
     syncDataOverlayUi();
     updateDiscoveryUi();
     if (isElectron && window.electronAPI.onFullscreenChanged) {

@@ -16,242 +16,253 @@
                     <h1 class="app-title">VECTOR VISION</h1>
                     <span class="version-pill">v0.9</span>
                 </div>
+                <div class="sidebar-tabs" role="tablist">
+                    <button id="stab-explore" class="sidebar-tab active" onclick="setSidebarTab('explore')">EXPLORE</button>
+                    <button id="stab-view" class="sidebar-tab" onclick="setSidebarTab('view')">VIEW</button>
+                    <button id="stab-discover" class="sidebar-tab" onclick="setSidebarTab('discover')">DISCOVER</button>
+                </div>
             </div>
 
             <div class="sidebar-scroll-area">
-                <!-- LIBRARY MANAGER -->
-                <div class="sidebar-section">
-                    <div class="section-label collapsible" onclick="toggleSidebarSection('libraries-content')">
-                        <span>LIBRARY</span>
-                        <span class="chevron">▾</span>
-                    </div>
-                    <div id="libraries-content" class="section-content">
-                        <div id="current-library-display"></div>
-                        <div class="btn-row">
-                            <button onclick="showLibrarySelection()" class="primary-btn compact">Open / Switch</button>
-                            <button id="watch-toggle-btn" onclick="toggleFolderWatch()" class="secondary-btn compact" style="flex:0 0 auto;" title="Watch folder for new or deleted files">Watch: OFF</button>
+                <!-- TAB 1: EXPLORE (Library, Sorting, Filter, Collections) -->
+                <div id="stab-panel-explore" class="sidebar-tab-panel active">
+                    <div class="sidebar-section">
+                        <div class="section-label collapsible" onclick="toggleSidebarSection('libraries-content')">
+                            <span>LIBRARY</span>
+                            <span class="chevron">▾</span>
                         </div>
-                    </div>
-                </div>
-
-                <!-- VIEW & CAMERA -->
-                <div class="sidebar-section">
-                    <div class="section-label collapsible" onclick="toggleSidebarSection('view-content')">
-                        <span>VIEW &amp; CAMERA</span>
-                        <span class="chevron">▾</span>
-                    </div>
-                    <div id="view-content" class="section-content">
-                        <div class="segmented-control">
-                            <button onclick="setViewMode(false)" id="view-2d" class="seg-btn active">2D Flat</button>
-                            <button onclick="setViewMode(true)" id="view-3d" class="seg-btn">3D Space</button>
-                        </div>
-
-                        <div class="control-inline">
-                            <span class="micro-label">TILE SIZE</span>
-                            <input type="range" id="tile-size-slider" min="48" max="140" step="4" value="84">
-                            <span id="tile-size-value" class="mono-val">84</span>
-                        </div>
-
-                        <div class="control-inline">
-                            <span class="micro-label">FRAME</span>
-                            <div class="segmented-control mini">
-                                <button onclick="setCropMode('contain')" id="crop-contain" class="seg-btn active">Fit</button>
-                                <button onclick="setCropMode('cover')" id="crop-cover" class="seg-btn">Square</button>
-                            </div>
-                        </div>
-
-                        <button id="fullscreen-toggle-btn" onclick="toggleFullscreenMode()" class="secondary-btn compact" style="width:100%;" title="Toggle native fullscreen [F11]">Fullscreen</button>
-
-                        <div id="view-presets" class="sub-panel" style="display:none;">
-                            <div class="control-inline">
-                                <span class="micro-label">3D DEPTH</span>
-                                <input type="range" id="z-scale-slider" min="0.2" max="2.5" step="0.1" value="1">
-                                <span id="z-scale-value" class="mono-val">1.0×</span>
-                            </div>
-                            <div class="control-inline">
-                                <span class="micro-label">3D FOG</span>
-                                <input type="range" id="fog-slider" min="0" max="100" step="5" value="45">
-                                <span id="fog-value" class="mono-val">45%</span>
-                            </div>
+                        <div id="libraries-content" class="section-content">
+                            <div id="current-library-display"></div>
                             <div class="btn-row">
-                                <button id="auto-move-toggle" onclick="toggleAutoMove()" class="secondary-btn compact" title="Toggle gentle 3D camera orbit">Orbit: OFF</button>
-                                <button onclick="changeDriftDirection()" class="secondary-btn compact" title="Randomize orbit direction">Dir</button>
-                                <button onclick="reset3DView()" class="secondary-btn compact" title="Reset 3D camera">Reset</button>
+                                <button onclick="showLibrarySelection()" class="primary-btn compact">Open / Switch</button>
+                                <button id="watch-toggle-btn" onclick="toggleFolderWatch()" class="secondary-btn compact" style="flex:0 0 auto;" title="Watch folder for new or deleted files">Watch: OFF</button>
                             </div>
                         </div>
                     </div>
-                </div>
 
-                <!-- SORTING & LAYOUT -->
-                <div class="sidebar-section">
-                    <div class="section-label collapsible" onclick="toggleSidebarSection('sorting-content')">
-                        <span>SORTING &amp; LAYOUT</span>
-                        <span class="chevron">▾</span>
-                    </div>
-                    <div id="sorting-content" class="section-content">
-                        <div class="radio-group-grid">
-                            <button onclick="setSorting('semantic')" id="sort-semantic" class="radio-btn active">Semantic</button>
-                            <button onclick="setSorting('similarity')" id="sort-similarity" class="radio-btn">Similarity</button>
-                            <button onclick="setSorting('vibe')" id="sort-vibe" class="radio-btn">Vibe Grad</button>
-                            <button onclick="setSorting('color')" id="sort-color" class="radio-btn">Color</button>
-                            <button onclick="setSorting('lightness')" id="sort-lightness" class="radio-btn">Lightness</button>
-                            <button onclick="setSorting('grid')" id="sort-grid" class="radio-btn">Date Grid</button>
+                    <div class="sidebar-section">
+                        <div class="section-label collapsible" onclick="toggleSidebarSection('sorting-content')">
+                            <span>SORTING</span>
+                            <span class="chevron">▾</span>
                         </div>
-
-                        <div id="semantic-layout-control" class="control-inline">
-                            <span class="micro-label">MAP</span>
-                            <div class="segmented-control mini">
-                                <button onclick="setSemanticLayout('som')" id="layout-som" class="seg-btn active" title="Uniform Self-Organizing Map grid">SOM Grid</button>
-                                <button onclick="setSemanticLayout('umap')" id="layout-umap" class="seg-btn" title="Organic density-based UMAP clusters">UMAP Islands</button>
+                        <div id="sorting-content" class="section-content">
+                            <div class="radio-group-grid">
+                                <button onclick="setSorting('semantic')" id="sort-semantic" class="radio-btn active">Semantic</button>
+                                <button onclick="setSorting('similarity')" id="sort-similarity" class="radio-btn">Similarity</button>
+                                <button onclick="setSorting('vibe')" id="sort-vibe" class="radio-btn">Vibe Grad</button>
+                                <button onclick="setSorting('color')" id="sort-color" class="radio-btn">Color</button>
+                                <button onclick="setSorting('lightness')" id="sort-lightness" class="radio-btn">Lightness</button>
+                                <button onclick="setSorting('grid')" id="sort-grid" class="radio-btn">Date Grid</button>
                             </div>
-                        </div>
 
-                        <button onclick="openDuplicatesModal()" class="secondary-btn compact" style="width:100%;" title="Find near-duplicate images using DINOv2">Find Near-Duplicates</button>
-
-                        <div id="similarity-info" class="mode-info-card" style="display:none;">
-                            <div class="mode-info-row">
-                                <span class="micro-label">ENGINE</span>
+                            <div id="semantic-layout-control" class="control-inline">
+                                <span class="micro-label">MAP</span>
                                 <div class="segmented-control mini">
-                                    <button onclick="setSimilarityEngine('hybrid')" id="sim-engine-hybrid" class="seg-btn active" title="SigLIP + DINOv2 combined">Hybrid</button>
-                                    <button onclick="setSimilarityEngine('semantic')" id="sim-engine-semantic" class="seg-btn" title="SigLIP conceptual similarity">Concept</button>
-                                    <button onclick="setSimilarityEngine('visual')" id="sim-engine-visual" class="seg-btn" title="DINOv2 visual texture & style">Visual</button>
+                                    <button onclick="setSemanticLayout('som')" id="layout-som" class="seg-btn active" title="Uniform Self-Organizing Map grid">SOM Grid</button>
+                                    <button onclick="setSemanticLayout('umap')" id="layout-umap" class="seg-btn" title="Organic density-based UMAP clusters">UMAP Islands</button>
                                 </div>
                             </div>
-                            <div id="similarity-ref-name" class="mode-info-text">Right-click an image to set reference</div>
-                            <button onclick="clearSimilarityReference()" class="secondary-btn compact" style="width:100%;">Clear Reference</button>
-                        </div>
 
-                        <div id="vibe-info" class="mode-info-card" style="display:none;">
-                            <div id="vibe-anchor-start" class="mode-info-text">A: None (Right-click → Vibe A)</div>
-                            <div id="vibe-anchor-end" class="mode-info-text">B: None (Right-click → Vibe B)</div>
-                            <button onclick="clearVibeAnchors()" class="secondary-btn compact" style="width:100%; margin-top: 4px;">Clear Anchors</button>
+                            <button onclick="openDuplicatesModal()" class="secondary-btn compact" style="width:100%;" title="Find near-duplicate images using DINOv2">Find Near-Duplicates</button>
+
+                            <div id="similarity-info" class="mode-info-card" style="display:none;">
+                                <div class="mode-info-row">
+                                    <span class="micro-label">ENGINE</span>
+                                    <div class="segmented-control mini">
+                                        <button onclick="setSimilarityEngine('hybrid')" id="sim-engine-hybrid" class="seg-btn active" title="SigLIP + DINOv2 combined">Hybrid</button>
+                                        <button onclick="setSimilarityEngine('semantic')" id="sim-engine-semantic" class="seg-btn" title="SigLIP conceptual similarity">Concept</button>
+                                        <button onclick="setSimilarityEngine('visual')" id="sim-engine-visual" class="seg-btn" title="DINOv2 visual texture & style">Visual</button>
+                                    </div>
+                                </div>
+                                <div id="similarity-ref-name" class="mode-info-text">Right-click an image to set reference</div>
+                                <button onclick="clearSimilarityReference()" class="secondary-btn compact" style="width:100%;">Clear Reference</button>
+                            </div>
+
+                            <div id="vibe-info" class="mode-info-card" style="display:none;">
+                                <div id="vibe-anchor-start" class="mode-info-text">A: None (Right-click → Vibe A)</div>
+                                <div id="vibe-anchor-end" class="mode-info-text">B: None (Right-click → Vibe B)</div>
+                                <button onclick="clearVibeAnchors()" class="secondary-btn compact" style="width:100%; margin-top: 4px;">Clear Anchors</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="sidebar-section">
+                        <div class="section-label">
+                            <span>SEARCH &amp; FILTER</span>
+                            <button id="clear-filters-inline" onclick="clearAll()" class="text-action-btn" style="display:none;">RESET</button>
+                        </div>
+                        <div class="section-content">
+                            <div class="segmented-control mini">
+                                <button onclick="setSearchMode('tags')" id="search-mode-tags" class="seg-btn active" title="Filter by tags & filenames">Tags / File</button>
+                                <button onclick="setSearchMode('ai')" id="search-mode-ai" class="seg-btn" title="Zero-shot natural language search via SigLIP">AI Prompt</button>
+                            </div>
+                            <div class="input-group">
+                                <input type="text" id="search-input" placeholder="Search tags, filenames... [/]" autocomplete="off">
+                                <button onclick="searchImages()" class="icon-btn" title="Apply search">→</button>
+                                <button onclick="clearSearchInput()" class="icon-btn" title="Clear search">✕</button>
+                            </div>
+
+                            <div class="control-inline" title="Filter same-content images with different resolutions/sizes">
+                                <span class="micro-label">DEDUP</span>
+                                <div class="segmented-control mini">
+                                    <button onclick="setDedupFilter('all')" id="dedup-all" class="seg-btn active" title="Show all files">All</button>
+                                    <button onclick="setDedupFilter('unique')" id="dedup-unique" class="seg-btn" title="Hide smaller copies with identical content (keep highest resolution)">Unique</button>
+                                    <button onclick="setDedupFilter('diffsize')" id="dedup-diffsize" class="seg-btn" title="Show only same-content images with different sizes">Diff Size</button>
+                                </div>
+                            </div>
+
+                            <div class="segmented-control" style="margin-top: 2px;">
+                                <button onclick="filterByMediaType('all')" id="media-all" class="seg-btn active">All</button>
+                                <button onclick="filterByMediaType('static')" id="media-static" class="seg-btn">Static</button>
+                                <button onclick="filterByMediaType('video')" id="media-video" class="seg-btn">Video</button>
+                            </div>
+
+                            <div id="score-filter-section" class="control-inline" style="margin-top: 4px;">
+                                <span class="micro-label">SCORE</span>
+                                <input type="range" id="score-slider" min="0" max="10" step="0.5" value="0">
+                                <span id="score-value" class="mono-val">All</span>
+                            </div>
+
+                            <div id="color-filter-section" style="margin-top: 6px; display: none;">
+                                <div class="micro-label" style="margin-bottom: 5px;">TOP COLORS</div>
+                                <div id="color-palette" class="color-swatch-grid"></div>
+                            </div>
+
+                            <div id="library-wordcloud-section" style="display: none;">
+                                <div class="micro-label" style="margin-bottom: 5px;">TOP TAGS</div>
+                                <div id="library-wordcloud" class="library-wordcloud"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="sidebar-section" style="border-bottom: none;">
+                        <div class="section-label">
+                            <span>COLLECTIONS</span>
+                            <button onclick="promptCreateCollection()" class="text-action-btn" title="Create new moodboard/collection">+ NEW</button>
+                        </div>
+                        <div id="collections-list" class="collections-list"></div>
+                    </div>
+                </div>
+
+                <!-- TAB 2: VIEW (Canvas, 3D Camera, Overlay & Preview) -->
+                <div id="stab-panel-view" class="sidebar-tab-panel">
+                    <div class="sidebar-section">
+                        <div class="section-label"><span>CANVAS</span></div>
+                        <div class="section-content">
+                            <div class="segmented-control">
+                                <button onclick="setViewMode(false)" id="view-2d" class="seg-btn active">2D Flat</button>
+                                <button onclick="setViewMode(true)" id="view-3d" class="seg-btn">3D Space</button>
+                            </div>
+
+                            <div class="control-inline">
+                                <span class="micro-label">TILE SIZE</span>
+                                <input type="range" id="tile-size-slider" min="48" max="140" step="4" value="84">
+                                <span id="tile-size-value" class="mono-val">84</span>
+                            </div>
+
+                            <div class="control-inline">
+                                <span class="micro-label">FRAME</span>
+                                <div class="segmented-control mini">
+                                    <button onclick="setCropMode('contain')" id="crop-contain" class="seg-btn active">Fit</button>
+                                    <button onclick="setCropMode('cover')" id="crop-cover" class="seg-btn">Square</button>
+                                </div>
+                            </div>
+
+                            <button id="fullscreen-toggle-btn" onclick="toggleFullscreenMode()" class="secondary-btn compact" style="width:100%;" title="Toggle fullscreen & auto-hide UI [F11]">Fullscreen</button>
+
+                            <div id="view-presets" class="sub-panel" style="display:none;">
+                                <div class="control-inline">
+                                    <span class="micro-label">3D DEPTH</span>
+                                    <input type="range" id="z-scale-slider" min="0.2" max="2.5" step="0.1" value="1">
+                                    <span id="z-scale-value" class="mono-val">1.0×</span>
+                                </div>
+                                <div class="control-inline">
+                                    <span class="micro-label">3D FOG</span>
+                                    <input type="range" id="fog-slider" min="0" max="100" step="5" value="45">
+                                    <span id="fog-value" class="mono-val">45%</span>
+                                </div>
+                                <div class="btn-row">
+                                    <button id="auto-move-toggle" onclick="toggleAutoMove()" class="secondary-btn compact" title="Toggle gentle 3D camera orbit">Orbit: OFF</button>
+                                    <button onclick="changeDriftDirection()" class="secondary-btn compact" title="Randomize orbit direction">Dir</button>
+                                    <button onclick="reset3DView()" class="secondary-btn compact" title="Reset 3D camera">Reset</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="sidebar-section" style="border-bottom: none;">
+                        <div class="section-label"><span>OVERLAY &amp; PREVIEW</span></div>
+                        <div class="section-content">
+                            <button id="data-overlay-toggle" onclick="toggleDataOverlay()" class="secondary-btn compact" style="width:100%;" title="Toggle minimal Sci-Fi telemetry HUD & coordinates [O]">Overlay: OFF</button>
+
+                            <div class="control-inline" title="Auto shows preview on Shift+Hover & Link Scan; Always shows preview whenever overlay is visible">
+                                <span class="micro-label">PREVIEW</span>
+                                <div class="segmented-control mini">
+                                    <button onclick="setOverlayPreviewMode('auto')" id="preview-mode-auto" class="seg-btn active">Auto</button>
+                                    <button onclick="setOverlayPreviewMode('always')" id="preview-mode-always" class="seg-btn">Always</button>
+                                </div>
+                            </div>
+
+                            <div class="control-inline" title="Scale overlay preview card (or drag its corners directly)">
+                                <span class="micro-label">SIZE</span>
+                                <input type="range" id="preview-size-slider" min="260" max="640" step="20" value="360">
+                                <span id="preview-size-value" class="mono-val">360px</span>
+                            </div>
+
+                            <button onclick="resetOverlayWindow()" class="secondary-btn compact" style="width:100%;" title="Reset preview window position and size">Reset Window</button>
                         </div>
                     </div>
                 </div>
 
-                <!-- DISCOVERY MODE -->
-                <div class="sidebar-section">
-                    <div class="section-label collapsible" onclick="toggleSidebarSection('discovery-section-content')">
-                        <span>DISCOVERY</span>
-                        <span class="chevron">▾</span>
-                    </div>
-                    <div id="discovery-section-content" class="section-content">
-                        <div class="btn-row">
-                            <button id="discovery-toggle-btn" onclick="toggleDiscoveryMode()" class="secondary-btn compact" title="Fly calmly from image to image along semantic context [D]">▶ Discovery Mode</button>
-                            <button id="discovery-next-btn" onclick="discoveryNextHop()" class="secondary-btn compact" style="flex:0 0 auto; display:none;" title="Jump to next image [→]">Next ›</button>
-                        </div>
+                <!-- TAB 3: DISCOVER (Flight, Style, Zoom, Atmosphere) -->
+                <div id="stab-panel-discover" class="sidebar-tab-panel">
+                    <div class="sidebar-section">
+                        <div class="section-label"><span>DISCOVERY FLIGHT</span></div>
+                        <div class="section-content">
+                            <div class="btn-row">
+                                <button id="discovery-toggle-btn" onclick="toggleDiscoveryMode()" class="primary-btn compact" title="Fly calmly from image to image along semantic context [D]">▶ Discovery Mode</button>
+                                <button id="discovery-next-btn" onclick="discoveryNextHop()" class="secondary-btn compact" style="flex:0 0 auto; display:none;" title="Jump to next image [→]">Next ›</button>
+                            </div>
 
-                        <div class="control-inline" title="Choose between focused hero view or Shift+Hover-style circuit link scan">
-                            <span class="micro-label">STYLE</span>
-                            <div class="segmented-control mini">
-                                <button onclick="setDiscoveryStyle('focus')" id="disc-style-focus" class="seg-btn active">Focus</button>
-                                <button onclick="setDiscoveryStyle('scan')" id="disc-style-scan" class="seg-btn">Link Scan</button>
+                            <div class="control-inline" title="Choose between focused hero view or Shift+Hover-style circuit link scan">
+                                <span class="micro-label">STYLE</span>
+                                <div class="segmented-control mini">
+                                    <button onclick="setDiscoveryStyle('focus')" id="disc-style-focus" class="seg-btn active">Focus</button>
+                                    <button onclick="setDiscoveryStyle('scan')" id="disc-style-scan" class="seg-btn">Link Scan</button>
+                                </div>
+                            </div>
+
+                            <div class="control-inline">
+                                <span class="micro-label">PACE</span>
+                                <div class="segmented-control mini">
+                                    <button onclick="setDiscoveryPace('slow')" id="pace-slow" class="seg-btn">Slow</button>
+                                    <button onclick="setDiscoveryPace('normal')" id="pace-normal" class="seg-btn active">Med</button>
+                                    <button onclick="setDiscoveryPace('fast')" id="pace-fast" class="seg-btn">Fast</button>
+                                </div>
                             </div>
                         </div>
+                    </div>
 
-                        <div class="control-inline">
-                            <span class="micro-label">PACE</span>
-                            <div class="segmented-control mini">
-                                <button onclick="setDiscoveryPace('slow')" id="pace-slow" class="seg-btn">Slow</button>
-                                <button onclick="setDiscoveryPace('normal')" id="pace-normal" class="seg-btn active">Med</button>
-                                <button onclick="setDiscoveryPace('fast')" id="pace-fast" class="seg-btn">Fast</button>
+                    <div class="sidebar-section" style="border-bottom: none;">
+                        <div class="section-label"><span>CAMERA &amp; FOCUS</span></div>
+                        <div class="section-content">
+                            <div class="control-inline" title="Adjust camera zoom level during Discovery flights">
+                                <span class="micro-label">ZOOM</span>
+                                <input type="range" id="discovery-zoom-slider" min="40" max="200" step="5" value="100">
+                                <span id="discovery-zoom-value" class="mono-val">100%</span>
                             </div>
-                        </div>
 
-                        <div class="control-inline" title="Dim background images during Discovery Mode">
-                            <span class="micro-label">DIM BG</span>
-                            <input type="range" id="discovery-dim-slider" min="0" max="95" step="5" value="82">
-                            <span id="discovery-dim-value" class="mono-val">82%</span>
-                        </div>
-
-                        <div class="control-inline" title="Optical Depth of Field blur on out-of-focus images">
-                            <span class="micro-label">DOF BLUR</span>
-                            <input type="range" id="dof-slider" min="0" max="100" step="5" value="45">
-                            <span id="dof-value" class="mono-val">45%</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- OVERLAY & TELEMETRY -->
-                <div class="sidebar-section">
-                    <div class="section-label collapsible" onclick="toggleSidebarSection('overlay-section-content')">
-                        <span>OVERLAY &amp; TELEMETRY</span>
-                        <span class="chevron">▾</span>
-                    </div>
-                    <div id="overlay-section-content" class="section-content">
-                        <button id="data-overlay-toggle" onclick="toggleDataOverlay()" class="secondary-btn compact" style="width:100%;" title="Toggle minimal Sci-Fi telemetry HUD & coordinates [O]">Overlay: OFF</button>
-
-                        <div class="control-inline" title="Auto shows preview on Shift+Hover & Link Scan; Always shows preview whenever overlay is visible">
-                            <span class="micro-label">PREVIEW</span>
-                            <div class="segmented-control mini">
-                                <button onclick="setOverlayPreviewMode('auto')" id="preview-mode-auto" class="seg-btn active">Auto</button>
-                                <button onclick="setOverlayPreviewMode('always')" id="preview-mode-always" class="seg-btn">Always</button>
+                            <div class="control-inline" title="Dim background images during Discovery Mode">
+                                <span class="micro-label">DIM BG</span>
+                                <input type="range" id="discovery-dim-slider" min="0" max="95" step="5" value="82">
+                                <span id="discovery-dim-value" class="mono-val">82%</span>
                             </div>
-                        </div>
 
-                        <div class="control-inline" title="Scale overlay preview card size">
-                            <span class="micro-label">SIZE</span>
-                            <input type="range" id="preview-size-slider" min="280" max="560" step="20" value="360">
-                            <span id="preview-size-value" class="mono-val">360px</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- COLLECTIONS & FAVORITES -->
-                <div class="sidebar-section">
-                    <div class="section-label">
-                        <span>COLLECTIONS</span>
-                        <button onclick="promptCreateCollection()" class="text-action-btn" title="Create new moodboard/collection">+ NEW</button>
-                    </div>
-                    <div id="collections-list" class="collections-list"></div>
-                </div>
-
-                <!-- SEARCH & FILTER -->
-                <div class="sidebar-section" style="border-bottom: none;">
-                    <div class="section-label">
-                        <span>SEARCH &amp; FILTER</span>
-                        <button id="clear-filters-inline" onclick="clearAll()" class="text-action-btn" style="display:none;">RESET</button>
-                    </div>
-                    <div class="section-content">
-                        <div class="control-inline" title="Filter same-content images with different resolutions/sizes">
-                            <span class="micro-label">DEDUP</span>
-                            <div class="segmented-control mini">
-                                <button onclick="setDedupFilter('all')" id="dedup-all" class="seg-btn active" title="Show all files">All</button>
-                                <button onclick="setDedupFilter('unique')" id="dedup-unique" class="seg-btn" title="Hide smaller copies with identical content (keep highest resolution)">Unique</button>
-                                <button onclick="setDedupFilter('diffsize')" id="dedup-diffsize" class="seg-btn" title="Show only same-content images with different sizes">Diff Size</button>
+                            <div class="control-inline" title="Optical Depth of Field blur on out-of-focus images">
+                                <span class="micro-label">DOF BLUR</span>
+                                <input type="range" id="dof-slider" min="0" max="100" step="5" value="45">
+                                <span id="dof-value" class="mono-val">45%</span>
                             </div>
-                        </div>
-
-                        <div class="segmented-control mini">
-                            <button onclick="setSearchMode('tags')" id="search-mode-tags" class="seg-btn active" title="Filter by tags & filenames">Tags / File</button>
-                            <button onclick="setSearchMode('ai')" id="search-mode-ai" class="seg-btn" title="Zero-shot natural language search via SigLIP">AI Prompt</button>
-                        </div>
-                        <div class="input-group">
-                            <input type="text" id="search-input" placeholder="Search tags, filenames... [/]" autocomplete="off">
-                            <button onclick="searchImages()" class="icon-btn" title="Apply search">→</button>
-                            <button onclick="clearSearchInput()" class="icon-btn" title="Clear search">✕</button>
-                        </div>
-
-                        <div class="segmented-control" style="margin-top: 2px;">
-                            <button onclick="filterByMediaType('all')" id="media-all" class="seg-btn active">All</button>
-                            <button onclick="filterByMediaType('static')" id="media-static" class="seg-btn">Static</button>
-                            <button onclick="filterByMediaType('video')" id="media-video" class="seg-btn">Video</button>
-                        </div>
-
-                        <div id="score-filter-section" class="control-inline" style="margin-top: 4px;">
-                            <span class="micro-label">SCORE</span>
-                            <input type="range" id="score-slider" min="0" max="10" step="0.5" value="0">
-                            <span id="score-value" class="mono-val">All</span>
-                        </div>
-
-                        <div id="color-filter-section" style="margin-top: 6px; display: none;">
-                            <div class="micro-label" style="margin-bottom: 5px;">TOP COLORS</div>
-                            <div id="color-palette" class="color-swatch-grid"></div>
-                        </div>
-
-                        <div id="library-wordcloud-section" style="display: none;">
-                            <div class="micro-label" style="margin-bottom: 5px;">TOP TAGS</div>
-                            <div id="library-wordcloud" class="library-wordcloud"></div>
                         </div>
                     </div>
                 </div>
@@ -282,12 +293,12 @@
                 <button id="active-tag-close" onclick="clearAll()" title="Clear filter [ESC]">✕</button>
             </div>
 
-            <!-- Minimal Sci-Fi / Cartographic Telemetry Data Overlay -->
+            <!-- Minimal Sci-Fi / Cartographic Telemetry Data Overlay (Draggable & Corner-Resizable) -->
             <div id="data-overlay" class="data-overlay" style="display: none;">
-                <span class="overlay-corner tl"></span>
-                <span class="overlay-corner tr"></span>
-                <span class="overlay-corner bl"></span>
-                <span class="overlay-corner br"></span>
+                <span class="overlay-corner tl" data-resize="tl" title="Drag corner to resize"></span>
+                <span class="overlay-corner tr" data-resize="tr" title="Drag corner to resize"></span>
+                <span class="overlay-corner bl" data-resize="bl" title="Drag corner to resize"></span>
+                <span class="overlay-corner br" data-resize="br" title="Drag corner to resize"></span>
 
                 <div id="data-overlay-preview" class="data-overlay-preview" style="display: none;">
                     <img id="data-overlay-preview-img" alt="Focus preview">
