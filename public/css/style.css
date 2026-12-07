@@ -24,10 +24,12 @@
     --hover-bg: rgba(255, 255, 255, 0.07);
     --active-bg: rgba(255, 255, 255, 0.14);
 
-    /* Layout */
-    --sidebar-left-w: 256px;
-    --sidebar-right-w: 276px;
-    --sidebar-bg: #0e0e0e;
+    /* Layout & Unified Control Tokens */
+    --sidebar-left-w: 284px;
+    --sidebar-right-w: 284px;
+    --sidebar-bg: #0c0c0c;
+    --ctrl-h: 32px;
+    --radius: 2px;
     --font-mono: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
     --font-sans: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif;
 }
@@ -98,7 +100,7 @@ body.ui-hidden #sidebar-right {
 }
 
 .sidebar-header {
-    padding: 11px 12px;
+    padding: 13px 14px;
     border-bottom: 1px solid var(--border);
     background: var(--surface-0);
     flex-shrink: 0;
@@ -107,27 +109,38 @@ body.ui-hidden #sidebar-right {
     align-items: center;
 }
 
+#sidebar-left .sidebar-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 11px;
+    padding: 14px 14px 12px;
+}
+
 .brand-lockup {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 8px;
 }
 
 .app-title {
     font-family: var(--font-mono);
     font-weight: 700;
-    font-size: 0.78rem;
-    letter-spacing: 1.8px;
+    font-size: 0.8rem;
+    letter-spacing: 2px;
     margin: 0;
+    white-space: nowrap;
 }
 
 .version-pill {
     font-family: var(--font-mono);
-    font-size: 0.58rem;
-    padding: 1px 5px;
+    font-size: 0.6rem;
+    padding: 2px 6px;
     border: 1px solid var(--border-light);
+    border-radius: var(--radius);
     color: var(--fg-muted);
-    letter-spacing: 0.5px;
+    letter-spacing: 0.6px;
+    white-space: nowrap;
 }
 
 .inspector-title {
@@ -170,30 +183,30 @@ body.ui-hidden #sidebar-right {
 }
 
 .sidebar-footer {
-    padding: 8px 12px;
+    padding: 10px 14px;
     border-top: 1px solid var(--border);
     background: var(--surface-0);
     flex-shrink: 0;
     display: flex;
-    gap: 6px;
+    gap: 8px;
 }
 
 .sidebar-section {
-    padding: 10px 12px;
+    padding: 14px;
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 10px;
     flex-shrink: 0;
 }
 
 .section-label {
-    font-size: 0.65rem;
+    font-size: 0.64rem;
     font-weight: 700;
     font-family: var(--font-mono);
     text-transform: uppercase;
-    letter-spacing: 1.3px;
-    color: var(--fg-muted);
+    letter-spacing: 1.4px;
+    color: rgba(240, 240, 240, 0.72);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -209,57 +222,71 @@ body.ui-hidden #sidebar-right {
 
 .chevron {
     transition: transform 0.2s ease;
-    font-size: 0.7rem;
+    font-size: 0.72rem;
+    color: var(--fg-subtle);
 }
 
 .section-content {
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 9px;
 }
 
 .micro-label {
     font-family: var(--font-mono);
-    font-size: 0.58rem;
+    font-size: 0.61rem;
     font-weight: 600;
-    letter-spacing: 1px;
-    color: var(--fg-subtle);
+    letter-spacing: 0.9px;
+    color: var(--fg-muted);
     text-transform: uppercase;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .micro-muted {
     font-family: var(--font-mono);
-    font-size: 0.58rem;
+    font-size: 0.6rem;
     color: var(--fg-subtle);
 }
 
 .mono-val {
     font-family: var(--font-mono);
-    font-size: 0.65rem;
-    color: var(--fg-muted);
-    min-width: 34px;
+    font-size: 0.64rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
     text-align: right;
+    white-space: nowrap;
 }
 
+/* Strict aligned 3-column grid for ALL slider rows (every slider identical length!) */
 .control-inline {
-    display: flex;
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr) 44px;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
+    min-height: 28px;
+}
+
+/* Strict aligned 2-column grid for inline segmented rows (same 72px left spine!) */
+.control-inline.control-seg {
+    grid-template-columns: 72px minmax(0, 1fr);
+    min-height: var(--ctrl-h);
 }
 
 .sub-panel {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 8px;
+    gap: 9px;
+    padding: 10px;
     background: var(--surface-0);
     border: 1px solid var(--border);
+    border-radius: var(--radius);
 }
 
 .btn-row {
     display: flex;
-    gap: 4px;
+    gap: 6px;
 }
 
 .text-action-btn {
@@ -270,7 +297,7 @@ body.ui-hidden #sidebar-right {
     font-family: var(--font-mono);
     font-size: 0.6rem;
     font-weight: 600;
-    letter-spacing: 0.6px;
+    letter-spacing: 0.8px;
     cursor: pointer;
     text-transform: uppercase;
     transition: color 0.15s;
@@ -281,33 +308,40 @@ body.ui-hidden #sidebar-right {
 }
 
 /* ============================================
-   CONTROLS, SEGMENTED & RADIO BUTTONS
+   UNIFIED STUDIO CONTROLS (BUTTONS, SEGMENTS, GRIDS, SLIDERS)
    ============================================ */
 
 .segmented-control {
     display: flex;
+    height: var(--ctrl-h);
+    padding: 2px;
+    gap: 2px;
     border: 1px solid var(--border);
+    border-radius: var(--radius);
     background: var(--surface-0);
 }
 
 .segmented-control .seg-btn {
     flex: 1;
-    padding: 6px 6px;
+    height: 100%;
+    padding: 0 6px;
     border: none;
-    border-right: 1px solid var(--border);
+    border-radius: 1px;
     background: transparent;
     color: var(--fg-muted);
     font-family: var(--font-mono);
     font-size: 0.62rem;
     font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.6px;
     cursor: pointer;
-    transition: background 0.15s, color 0.15s;
-}
-
-.segmented-control .seg-btn:last-child {
-    border-right: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.14s ease, color 0.14s ease;
 }
 
 .segmented-control .seg-btn:hover:not(.active) {
@@ -318,63 +352,77 @@ body.ui-hidden #sidebar-right {
 .segmented-control .seg-btn.active {
     background: var(--accent);
     color: var(--accent-fg);
+    font-weight: 700;
 }
 
 .segmented-control.mini {
     flex: 1;
+    height: var(--ctrl-h);
 }
 
 .segmented-control.mini .seg-btn {
-    padding: 4px 5px;
-    font-size: 0.58rem;
+    font-size: 0.6rem;
+    letter-spacing: 0.5px;
+    padding: 0 4px;
 }
 
+/* Unified choice matrix matching segmented-control aesthetic (no mismatched radio styles!) */
 .radio-group-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 4px;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-0);
 }
 
 .radio-group-grid .radio-btn {
-    padding: 6px 6px;
+    height: 28px;
+    padding: 0 8px;
     font-size: 0.62rem;
-    border: 1px solid var(--border);
-    background: var(--surface-2);
+    border: none;
+    border-radius: 1px;
+    background: transparent;
     color: var(--fg-muted);
     cursor: pointer;
-    transition: background 0.15s, color 0.15s, border-color 0.15s;
+    transition: background 0.14s ease, color 0.14s ease;
     font-family: var(--font-mono);
     font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.4px;
-    text-align: center;
+    letter-spacing: 0.6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
 }
 
 .radio-group-grid .radio-btn:hover:not(.active) {
-    background: var(--surface-3);
+    background: var(--hover-bg);
     color: var(--fg);
-    border-color: var(--border-light);
 }
 
 .radio-group-grid .radio-btn.active {
     background: var(--accent);
     color: var(--accent-fg);
-    border-color: var(--accent);
+    font-weight: 700;
 }
 
 .mode-info-card {
-    padding: 8px;
+    padding: 10px;
     background: var(--surface-0);
     border: 1px solid var(--border);
+    border-radius: var(--radius);
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
 }
 
 .mode-info-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr);
     align-items: center;
-    gap: 6px;
+    gap: 8px;
 }
 
 .mode-info-text {
@@ -386,10 +434,12 @@ body.ui-hidden #sidebar-right {
     white-space: nowrap;
 }
 
-/* Search input */
+/* Search input (unified 32px height) */
 .input-group {
     display: flex;
+    height: var(--ctrl-h);
     border: 1px solid var(--border);
+    border-radius: var(--radius);
     background: var(--surface-0);
     transition: border-color 0.15s;
 }
@@ -400,12 +450,13 @@ body.ui-hidden #sidebar-right {
 
 .input-group input {
     flex: 1;
+    height: 100%;
     border: none;
     background: transparent;
-    padding: 7px 8px;
+    padding: 0 10px;
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 0.68rem;
+    font-size: 0.66rem;
     min-width: 0;
 }
 
@@ -418,13 +469,14 @@ body.ui-hidden #sidebar-right {
 }
 
 .input-group .icon-btn {
-    width: 28px;
+    width: 30px;
+    height: 100%;
     border: none;
     border-left: 1px solid var(--border);
     background: transparent;
     color: var(--fg-muted);
     cursor: pointer;
-    font-size: 0.75rem;
+    font-size: 0.74rem;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -436,20 +488,32 @@ body.ui-hidden #sidebar-right {
     color: var(--fg);
 }
 
-/* Buttons */
+/* Unified Buttons (exact same 32px height, typography & radius everywhere) */
+.primary-btn,
+.secondary-btn {
+    height: var(--ctrl-h);
+    padding: 0 12px;
+    border-radius: var(--radius);
+    font-family: var(--font-mono);
+    font-size: 0.64rem;
+    font-weight: 600;
+    letter-spacing: 0.7px;
+    text-transform: uppercase;
+    cursor: pointer;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: 1;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
 .primary-btn {
     background: var(--accent);
     color: var(--accent-fg);
     border: 1px solid var(--accent);
-    padding: 9px 12px;
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
     font-weight: 700;
-    letter-spacing: 0.6px;
-    cursor: pointer;
-    text-transform: uppercase;
-    transition: opacity 0.15s;
-    flex: 1;
 }
 
 .primary-btn:hover {
@@ -460,15 +524,6 @@ body.ui-hidden #sidebar-right {
     background: var(--surface-2);
     color: var(--fg);
     border: 1px solid var(--border);
-    padding: 9px 12px;
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    font-weight: 600;
-    letter-spacing: 0.5px;
-    cursor: pointer;
-    text-transform: uppercase;
-    transition: background 0.15s, border-color 0.15s;
-    flex: 1;
 }
 
 .secondary-btn:hover {
@@ -478,7 +533,8 @@ body.ui-hidden #sidebar-right {
 
 .primary-btn.compact,
 .secondary-btn.compact {
-    padding: 6px 8px;
+    height: var(--ctrl-h);
+    padding: 0 10px;
     font-size: 0.62rem;
 }
 
@@ -488,31 +544,41 @@ button:disabled {
     pointer-events: none;
 }
 
-/* Range Slider */
+/* Precision Range Sliders (uniform width inside grid column!) */
 input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
-    flex: 1;
+    width: 100%;
     min-width: 0;
-    height: 3px;
-    background: var(--surface-3);
+    margin: 0;
+    height: 20px;
+    background: transparent;
     outline: none;
     cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+    width: 100%;
+    height: 2px;
+    background: var(--surface-4);
+    border-radius: 1px;
 }
 
 input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 11px;
-    height: 11px;
+    width: 12px;
+    height: 12px;
+    margin-top: -5px;
     background: var(--accent);
+    border-radius: 1px;
     cursor: pointer;
     border: none;
-    transition: transform 0.12s;
+    transition: transform 0.12s ease;
 }
 
 input[type="range"]::-webkit-slider-thumb:hover {
-    transform: scale(1.2);
+    transform: scale(1.18);
 }
 
 /* ============================================
@@ -2020,37 +2086,47 @@ body.ui-hidden #active-tag-display {
    SWISS EDITORIAL DATA OVERLAY
    ============================================ */
 
-/* Sidebar 3-Tab Switcher (keeps left UI clean & minimal) */
+/* Sidebar 3-Tab Switcher (full-width below header, exact same control system) */
 .sidebar-tabs {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 2px;
-    margin-top: 10px;
+    width: 100%;
+    height: var(--ctrl-h);
     padding: 2px;
-    background: var(--surface-1);
+    background: var(--bg);
     border: 1px solid var(--border);
+    border-radius: var(--radius);
 }
 
 .sidebar-tab {
     background: transparent;
     border: none;
+    border-radius: 1px;
     color: var(--fg-muted);
     font-family: var(--font-mono);
-    font-size: 0.58rem;
+    font-size: 0.62rem;
     font-weight: 600;
-    letter-spacing: 0.8px;
-    padding: 5px 4px;
+    letter-spacing: 0.7px;
+    padding: 0 4px;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
     cursor: pointer;
-    transition: background 0.16s ease, color 0.16s ease;
+    transition: background 0.14s ease, color 0.14s ease;
 }
 
-.sidebar-tab:hover {
+.sidebar-tab:hover:not(.active) {
+    background: var(--hover-bg);
     color: var(--fg);
 }
 
 .sidebar-tab.active {
-    background: var(--fg);
-    color: #050505;
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 700;
 }
 
 .sidebar-tab-panel {

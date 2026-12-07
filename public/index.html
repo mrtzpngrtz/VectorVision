@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>VectorVision</title>
     <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/style.css?v=2">
+    <link rel="stylesheet" href="css/style.css?v=3">
 </head>
 <body>
     <div id="app">
@@ -55,11 +55,11 @@
                                 <button onclick="setSorting('grid')" id="sort-grid" class="radio-btn">Date Grid</button>
                             </div>
 
-                            <div id="semantic-layout-control" class="control-inline">
+                            <div id="semantic-layout-control" class="control-inline control-seg">
                                 <span class="micro-label">MAP</span>
                                 <div class="segmented-control mini">
                                     <button onclick="setSemanticLayout('som')" id="layout-som" class="seg-btn active" title="Uniform Self-Organizing Map grid">SOM Grid</button>
-                                    <button onclick="setSemanticLayout('umap')" id="layout-umap" class="seg-btn" title="Organic density-based UMAP clusters">UMAP Islands</button>
+                                    <button onclick="setSemanticLayout('umap')" id="layout-umap" class="seg-btn" title="Organic density-based UMAP clusters">UMAP</button>
                                 </div>
                             </div>
 
@@ -102,12 +102,12 @@
                                 <button onclick="clearSearchInput()" class="icon-btn" title="Clear search">✕</button>
                             </div>
 
-                            <div class="control-inline" title="Filter same-content images with different resolutions/sizes">
+                            <div class="control-inline control-seg" title="Filter same-content images with different resolutions/sizes">
                                 <span class="micro-label">DEDUP</span>
                                 <div class="segmented-control mini">
                                     <button onclick="setDedupFilter('all')" id="dedup-all" class="seg-btn active" title="Show all files">All</button>
                                     <button onclick="setDedupFilter('unique')" id="dedup-unique" class="seg-btn" title="Hide smaller copies with identical content (keep highest resolution)">Unique</button>
-                                    <button onclick="setDedupFilter('diffsize')" id="dedup-diffsize" class="seg-btn" title="Show only same-content images with different sizes">Diff Size</button>
+                                    <button onclick="setDedupFilter('diffsize')" id="dedup-diffsize" class="seg-btn" title="Show only same-content images with different sizes">Diff</button>
                                 </div>
                             </div>
 
@@ -160,7 +160,7 @@
                                 <span id="tile-size-value" class="mono-val">84</span>
                             </div>
 
-                            <div class="control-inline">
+                            <div class="control-inline control-seg">
                                 <span class="micro-label">FRAME</span>
                                 <div class="segmented-control mini">
                                     <button onclick="setCropMode('contain')" id="crop-contain" class="seg-btn active">Fit</button>
@@ -195,7 +195,7 @@
                         <div class="section-content">
                             <button id="data-overlay-toggle" onclick="toggleDataOverlay()" class="secondary-btn compact" style="width:100%;" title="Toggle minimal Sci-Fi telemetry HUD & coordinates [O]">Overlay: OFF</button>
 
-                            <div class="control-inline" title="Auto shows preview on Shift+Hover & Link Scan; Always shows preview whenever overlay is visible">
+                            <div class="control-inline control-seg" title="Auto shows preview on Shift+Hover & Link Scan; Always shows preview whenever overlay is visible">
                                 <span class="micro-label">PREVIEW</span>
                                 <div class="segmented-control mini">
                                     <button onclick="setOverlayPreviewMode('auto')" id="preview-mode-auto" class="seg-btn active">Auto</button>
@@ -224,7 +224,7 @@
                                 <button id="discovery-next-btn" onclick="discoveryNextHop()" class="secondary-btn compact" style="flex:0 0 auto; display:none;" title="Jump to next image [→]">Next ›</button>
                             </div>
 
-                            <div class="control-inline" title="Choose between focused hero view or Shift+Hover-style circuit link scan">
+                            <div class="control-inline control-seg" title="Choose between focused hero view or Shift+Hover-style circuit link scan">
                                 <span class="micro-label">STYLE</span>
                                 <div class="segmented-control mini">
                                     <button onclick="setDiscoveryStyle('focus')" id="disc-style-focus" class="seg-btn active">Focus</button>
@@ -232,7 +232,7 @@
                                 </div>
                             </div>
 
-                            <div class="control-inline">
+                            <div class="control-inline control-seg">
                                 <span class="micro-label">PACE</span>
                                 <div class="segmented-control mini">
                                     <button onclick="setDiscoveryPace('slow')" id="pace-slow" class="seg-btn">Slow</button>

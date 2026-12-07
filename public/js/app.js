@@ -2922,7 +2922,7 @@ async function setSorting(mode) {
     const simInfo = document.getElementById('similarity-info');
     if (simInfo) simInfo.style.display = mode === 'similarity' ? 'flex' : 'none';
     const semLayoutCtrl = document.getElementById('semantic-layout-control');
-    if (semLayoutCtrl) semLayoutCtrl.style.display = mode === 'semantic' ? 'flex' : 'none';
+    if (semLayoutCtrl) semLayoutCtrl.style.display = mode === 'semantic' ? '' : 'none';
 
     updateVibeAnchorDisplay();
     updateHudHint();
@@ -4089,7 +4089,7 @@ function updateDiscoveryUi() {
         sideBtn.textContent = isDiscoveryActive ? '■ Stop Discovery' : '▶ Discovery Mode';
         sideBtn.classList.toggle('active', isDiscoveryActive);
     }
-    if (sideNext) sideNext.style.display = isDiscoveryActive ? 'inline-block' : 'none';
+    if (sideNext) sideNext.style.display = isDiscoveryActive ? 'inline-flex' : 'none';
     if (hudBtn) {
         hudBtn.textContent = isDiscoveryActive ? '■ DISCOVER' : '▶ DISCOVER';
         hudBtn.classList.toggle('active', isDiscoveryActive);
