@@ -4982,6 +4982,7 @@ function renderLibrariesList() {
                 <div class="library-actions">
                     <button class="library-btn" onclick="syncCurrentLibrary()" title="Check for new or deleted files">Sync</button>
                     <button class="library-btn" onclick="rescanCurrentLibrary()" title="Force re-analyze all files">Rescan</button>
+                    <button class="library-btn" onclick="exportLibraryDatabase('${escapeHtml(currentLibrary.id)}')" title="Export portable database backup (.vvdb / .csv / .json)">Export</button>
                     <button class="library-btn" onclick="renameLibrary('${escapeHtml(currentLibrary.id)}')">Edit</button>
                 </div>
             `;
@@ -5021,6 +5022,7 @@ function renderLibrariesList() {
                 </div>
                 <div class="library-actions">
                     <button class="library-btn" onclick="event.stopPropagation(); loadLibraryFromModal('${escapeHtml(lib.id)}')">Open</button>
+                    <button class="library-btn" onclick="event.stopPropagation(); exportLibraryDatabase('${escapeHtml(lib.id)}')" title="Export portable backup (.vvdb / .csv / .json)">Export</button>
                     <button class="library-btn" onclick="event.stopPropagation(); renameLibrary('${escapeHtml(lib.id)}')">Edit</button>
                     <button class="library-btn delete-btn" onclick="event.stopPropagation(); deleteLibrary('${escapeHtml(lib.id)}')">Delete</button>
                 </div>
@@ -5038,6 +5040,68 @@ function renderLibrariesList() {
 
             selectionListEl.appendChild(item);
         });
+    }
+}
+
+async function exportLibraryDatabase(libraryId) {
+    if (!isElectron || !window.electronAPI.exportDatabase) return;
+    const lib = libraries.find(l => l.id === libraryId) || (currentLibrary && currentLibrary.id === libraryId ? currentLibrary : null);
+    if (!lib) {
+        showToast('Library not found');
+        return;
+    }
+
+    try {
+        // Ensure latest in-memory coords & metadata are flushed if exporting active library
+        if (currentLibrary && currentLibrary.id === lib.id && images.length > 0) {
+            await saveData();
+        }
+        const res = await window.electronAPI.exportDatabase({
+            libraryId: lib.id,
+            libraryMeta: {
+                id: lib.id,
+                name: lib.name,
+                path: lib.path,
+                recursive: Boolean(lib.recursive),
+                skipDuplicates: Boolean(lib.skipDuplicates)
+            }
+        });
+        if (!res || res.cancelled) return;
+        if (!res.success) {
+            showToast(res.error || 'Database export failed', 3500);
+            return;
+        }
+        const sizeStr = formatBytes(res.bytes || 0);
+        const fmt = (res.format || 'vvdb').toUpperCase();
+        showToast(`Exported ${res.count} items (${sizeStr} · ${fmt})`, 3600);
+    } catch (err) {
+        console.error('Export DB error:', err);
+        showToast(`Export failed: ${err.message}`, 3500);
+    }
+}
+
+async function importLibraryDatabase() {
+    if (!isElectron || !window.electronAPI.importDatabase) return;
+    try {
+        const res = await window.electronAPI.importDatabase();
+        if (!res || res.cancelled) return;
+        if (!res.success) {
+            showToast(res.error || 'Database import failed', 3500);
+            return;
+        }
+
+        await loadLibraries();
+        if (res.library && res.library.id) {
+            selectedLibraryId = res.library.id;
+            renderLibrariesList();
+            const selModal = document.getElementById('library-selection-modal');
+            if (selModal) selModal.style.display = 'none';
+            showToast(`Imported "${res.library.name}" (${res.itemCount} items)`, 3200);
+            await switchLibrary(res.library.id);
+        }
+    } catch (err) {
+        console.error('Import DB error:', err);
+        showToast(`Import failed: ${err.message}`, 3500);
     }
 }
 

@@ -540,7 +540,10 @@
             </div>
             <div class="modal-buttons vertical-buttons">
                 <button id="load-library-btn" onclick="loadSelectedLibrary()" class="primary-btn" disabled>LOAD SELECTED LIBRARY</button>
-                <button onclick="createNewLibrary(true)" class="secondary-btn">+ Add Folder as Library</button>
+                <div class="btn-row">
+                    <button onclick="createNewLibrary(true)" class="secondary-btn">+ Add Folder</button>
+                    <button onclick="importLibraryDatabase()" class="secondary-btn" title="Import a portable VectorVision database backup (.vvdb)">Import DB (.vvdb)</button>
+                </div>
             </div>
         </div>
     </div>

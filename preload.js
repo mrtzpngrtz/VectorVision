@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // Binary v2 database (with transparent v1 migration)
     loadDatabase: (libraryId) => ipcRenderer.invoke('load-database', libraryId),
     saveDatabase: (data, libraryId) => ipcRenderer.invoke('save-database', data, libraryId),
+    exportDatabase: (options) => ipcRenderer.invoke('export-database', options),
+    importDatabase: () => ipcRenderer.invoke('import-database'),
 
     // Collections & favorites per library
     loadCollections: (libraryId) => ipcRenderer.invoke('load-collections', libraryId),

@@ -941,6 +941,361 @@ ipcMain.handle('get-fullscreen', async () => {
     return { isFullscreen: mainWindow ? mainWindow.isFullScreen() : false };
 });
 
+// ============================================
+// DATABASE EXPORT (.vvdb / .csv / .json) & PORTABLE IMPORT (.vvdb)
+// ============================================
+
+function toRelativePosixPath(fullPath, rootPath) {
+    if (!fullPath) return '';
+    if (!rootPath) return fullPath;
+    const rel = path.relative(rootPath, fullPath);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        return fullPath;
+    }
+    return rel.split(path.sep).join('/');
+}
+
+function fromRelativePosixPath(relOrAbs, targetRoot) {
+    if (!relOrAbs) return '';
+    if (path.isAbsolute(relOrAbs) || /^[a-zA-Z]:[\\/]/.test(relOrAbs)) {
+        return relOrAbs;
+    }
+    return path.join(targetRoot, ...relOrAbs.split('/'));
+}
+
+function csvEscape(val) {
+    const str = val === null || val === undefined ? '' : String(val);
+    if (/[",\r\n]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+}
+
+function rgbArrayToHex(rgb) {
+    if (!Array.isArray(rgb) || rgb.length < 3) return '';
+    return '#' + rgb.slice(0, 3).map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+}
+
+ipcMain.handle('export-database', async (event, options = {}) => {
+    const { libraryId, libraryMeta } = options;
+    if (!libraryId) return { success: false, error: 'No library selected' };
+
+    const db = loadBinaryDatabase(libraryId);
+    if (!db || Object.keys(db).length === 0) {
+        return { success: false, error: 'Database is empty or not analyzed yet' };
+    }
+
+    const safeName = (libraryMeta && libraryMeta.name ? libraryMeta.name : libraryId)
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'library';
+
+    const saveRes = await dialog.showSaveDialog(mainWindow, {
+        title: 'Export VectorVision Database',
+        defaultPath: path.join(app.getPath('desktop'), `${safeName}.vvdb`),
+        filters: [
+            { name: 'VectorVision Portable Backup (.vvdb — Full + Vectors)', extensions: ['vvdb'] },
+            { name: 'Spreadsheet Table (.csv — Metadata)', extensions: ['csv'] },
+            { name: 'JSON Metadata (.json)', extensions: ['json'] }
+        ]
+    });
+
+    if (saveRes.canceled || !saveRes.filePath) {
+        return { success: false, cancelled: true };
+    }
+
+    const destPath = saveRes.filePath;
+    const ext = path.extname(destPath).toLowerCase();
+    const rootPath = (libraryMeta && libraryMeta.path) ? libraryMeta.path : '';
+    const entries = Object.entries(db);
+
+    // Load collections if present
+    let collectionsData = { favorites: [], collections: [] };
+    const { collectionsJson } = getDbPaths(libraryId);
+    if (fs.existsSync(collectionsJson)) {
+        try {
+            collectionsData = JSON.parse(fs.readFileSync(collectionsJson, 'utf8')) || collectionsData;
+        } catch (_) {}
+    }
+
+    try {
+        if (ext === '.csv') {
+            const header = [
+                'filename', 'relative_path', 'full_path', 'width', 'height',
+                'aesthetic_score', 'tags', 'dominant_hex', 'x', 'y', 'x3', 'y3', 'z3', 'dhash'
+            ].join(',');
+
+            const lines = [header];
+            for (const [key, item] of entries) {
+                const fullPath = item.path || key;
+                const relPath = toRelativePosixPath(fullPath, rootPath);
+                const tags = Array.isArray(item.keywords)
+                    ? item.keywords.map(k => (typeof k === 'string' ? k : (k && k.className) || '')).filter(Boolean).join('; ')
+                    : '';
+                const hex = rgbArrayToHex(item.color || (Array.isArray(item.palette) && item.palette[0]));
+                lines.push([
+                    csvEscape(path.basename(fullPath)),
+                    csvEscape(relPath),
+                    csvEscape(fullPath),
+                    csvEscape(item.width || ''),
+                    csvEscape(item.height || ''),
+                    csvEscape(item.aestheticScore !== undefined && item.aestheticScore !== null ? item.aestheticScore.toFixed(2) : ''),
+                    csvEscape(tags),
+                    csvEscape(hex),
+                    csvEscape(item.x !== undefined ? item.x : ''),
+                    csvEscape(item.y !== undefined ? item.y : ''),
+                    csvEscape(item.x3 !== undefined ? item.x3 : ''),
+                    csvEscape(item.y3 !== undefined ? item.y3 : ''),
+                    csvEscape(item.z3 !== undefined ? item.z3 : ''),
+                    csvEscape(item.dHash || '')
+                ].join(','));
+            }
+
+            const buf = Buffer.from('\uFEFF' + lines.join('\r\n'), 'utf8');
+            writeFileAtomic(destPath, buf);
+            return { success: true, filePath: destPath, format: 'csv', count: entries.length, bytes: buf.length };
+        }
+
+        if (ext === '.json') {
+            const cleanItems = entries.map(([key, item]) => {
+                const fullPath = item.path || key;
+                const { features, visualFeatures, ...rest } = item;
+                return {
+                    ...rest,
+                    path: fullPath,
+                    relativePath: toRelativePosixPath(fullPath, rootPath)
+                };
+            });
+
+            const payload = {
+                version: 1,
+                exportedAt: new Date().toISOString(),
+                library: {
+                    name: (libraryMeta && libraryMeta.name) || safeName,
+                    path: rootPath,
+                    recursive: Boolean(libraryMeta && libraryMeta.recursive),
+                    skipDuplicates: Boolean(libraryMeta && libraryMeta.skipDuplicates)
+                },
+                itemCount: cleanItems.length,
+                collections: collectionsData,
+                items: cleanItems
+            };
+
+            const buf = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
+            writeFileAtomic(destPath, buf);
+            return { success: true, filePath: destPath, format: 'json', count: cleanItems.length, bytes: buf.length };
+        }
+
+        // Default: Portable Binary Bundle (.vvdb) with full Float32 embeddings + relative paths + collections
+        let totalFloats = 0;
+        for (const [, item] of entries) {
+            if (item && item.features && item.features.length) totalFloats += item.features.length;
+            if (item && item.visualFeatures && item.visualFeatures.length) totalFloats += item.visualFeatures.length;
+        }
+
+        const vecArray = new Float32Array(totalFloats);
+        let floatCursor = 0;
+        const metaItems = {};
+
+        for (const [key, item] of entries) {
+            if (!item) continue;
+            const fullPath = item.path || key;
+            const relKey = toRelativePosixPath(fullPath, rootPath);
+            const { features, visualFeatures, ...rest } = item;
+            const clean = { ...rest, path: relKey };
+
+            if (features && features.length) {
+                clean._fOff = floatCursor;
+                clean._fLen = features.length;
+                vecArray.set(features, floatCursor);
+                floatCursor += features.length;
+            }
+            if (visualFeatures && visualFeatures.length) {
+                clean._vOff = floatCursor;
+                clean._vLen = visualFeatures.length;
+                vecArray.set(visualFeatures, floatCursor);
+                floatCursor += visualFeatures.length;
+            }
+            metaItems[relKey] = clean;
+        }
+
+        const relCollections = {
+            favorites: Array.isArray(collectionsData.favorites)
+                ? collectionsData.favorites.map(p => toRelativePosixPath(p, rootPath))
+                : [],
+            collections: Array.isArray(collectionsData.collections)
+                ? collectionsData.collections.map(c => ({
+                    ...c,
+                    paths: Array.isArray(c.paths) ? c.paths.map(p => toRelativePosixPath(p, rootPath)) : []
+                }))
+                : []
+        };
+
+        const headerObj = {
+            version: 1,
+            exportedAt: Date.now(),
+            library: {
+                name: (libraryMeta && libraryMeta.name) || safeName,
+                path: rootPath,
+                recursive: Boolean(libraryMeta && libraryMeta.recursive),
+                skipDuplicates: Boolean(libraryMeta && libraryMeta.skipDuplicates)
+            },
+            itemCount: Object.keys(metaItems).length,
+            collections: relCollections,
+            items: metaItems
+        };
+
+        const headerJsonBuf = Buffer.from(JSON.stringify(headerObj), 'utf8');
+        const prefixBuf = Buffer.alloc(12);
+        prefixBuf.write('VVDB', 0, 4, 'ascii');
+        prefixBuf.writeUInt32LE(1, 4);
+        prefixBuf.writeUInt32LE(headerJsonBuf.length, 8);
+        const vecBuf = Buffer.from(vecArray.buffer, vecArray.byteOffset, vecArray.byteLength);
+
+        const fullBuf = Buffer.concat([prefixBuf, headerJsonBuf, vecBuf]);
+        writeFileAtomic(destPath, fullBuf);
+        return {
+            success: true,
+            filePath: destPath,
+            format: 'vvdb',
+            count: headerObj.itemCount,
+            bytes: fullBuf.length
+        };
+    } catch (error) {
+        console.error('Database export error:', error);
+        return { success: false, error: error.message };
+    }
+});
+
+ipcMain.handle('import-database', async () => {
+    const pickRes = await dialog.showOpenDialog(mainWindow, {
+        title: 'Import VectorVision Database (.vvdb)',
+        properties: ['openFile'],
+        filters: [
+            { name: 'VectorVision Portable Backup (.vvdb)', extensions: ['vvdb'] }
+        ]
+    });
+
+    if (pickRes.canceled || !pickRes.filePaths || pickRes.filePaths.length === 0) {
+        return { success: false, cancelled: true };
+    }
+
+    const srcFile = pickRes.filePaths[0];
+    try {
+        const raw = fs.readFileSync(srcFile);
+        if (raw.length < 12 || raw.toString('ascii', 0, 4) !== 'VVDB') {
+            return { success: false, error: 'Invalid .vvdb file header' };
+        }
+        const version = raw.readUInt32LE(4);
+        if (version !== 1) {
+            return { success: false, error: `Unsupported .vvdb version: ${version}` };
+        }
+        const headerLen = raw.readUInt32LE(8);
+        if (12 + headerLen > raw.length) {
+            return { success: false, error: 'Corrupted .vvdb bundle (truncated header)' };
+        }
+
+        const headerObj = JSON.parse(raw.toString('utf8', 12, 12 + headerLen));
+        const vecBytes = raw.subarray(12 + headerLen);
+        const alignedBuf = Buffer.allocUnsafe(vecBytes.length);
+        vecBytes.copy(alignedBuf);
+        const vecArray = new Float32Array(alignedBuf.buffer, alignedBuf.byteOffset, Math.floor(alignedBuf.byteLength / 4));
+
+        const origPath = headerObj.library && headerObj.library.path ? headerObj.library.path : '';
+        const libName = (headerObj.library && headerObj.library.name) || path.basename(srcFile, '.vvdb');
+        let targetFolder = '';
+
+        if (origPath && fs.existsSync(origPath)) {
+            const choice = await dialog.showMessageBox(mainWindow, {
+                type: 'question',
+                buttons: ['Use Original Folder', 'Choose Different Folder…', 'Cancel'],
+                defaultId: 0,
+                cancelId: 2,
+                title: 'Import Database Folder',
+                message: `Import "${libName}" (${headerObj.itemCount || 0} items)`,
+                detail: `Original image folder found on this computer:\n${origPath}\n\nUse this folder or select another folder where the images are located?`
+            });
+            if (choice.response === 2) return { success: false, cancelled: true };
+            if (choice.response === 0) targetFolder = origPath;
+        }
+
+        if (!targetFolder) {
+            const folderPick = await dialog.showOpenDialog(mainWindow, {
+                title: `Select Image Folder for "${libName}"`,
+                properties: ['openDirectory'],
+                defaultPath: origPath && fs.existsSync(origPath) ? origPath : undefined
+            });
+            if (folderPick.canceled || !folderPick.filePaths || folderPick.filePaths.length === 0) {
+                return { success: false, cancelled: true };
+            }
+            targetFolder = folderPick.filePaths[0];
+        }
+
+        // Reconstruct binary DB & remap relative paths to targetFolder
+        const newLibId = `lib_${Date.now()}`;
+        const remappedDb = {};
+        const itemsObj = headerObj.items || {};
+
+        for (const [relKey, rawItem] of Object.entries(itemsObj)) {
+            if (!rawItem) continue;
+            const { _fOff, _fLen, _vOff, _vLen, ...rest } = rawItem;
+            const absPath = fromRelativePosixPath(rawItem.path || relKey, targetFolder);
+            const item = { ...rest, path: absPath };
+
+            if (_fLen > 0 && _fOff + _fLen <= vecArray.length) {
+                item.features = vecArray.slice(_fOff, _fOff + _fLen);
+            }
+            if (_vLen > 0 && _vOff + _vLen <= vecArray.length) {
+                item.visualFeatures = vecArray.slice(_vOff, _vOff + _vLen);
+            }
+            remappedDb[absPath] = item;
+        }
+
+        saveBinaryDatabase(remappedDb, newLibId);
+
+        // Save remapped collections & favorites
+        if (headerObj.collections) {
+            const remappedCols = {
+                favorites: Array.isArray(headerObj.collections.favorites)
+                    ? headerObj.collections.favorites.map(p => fromRelativePosixPath(p, targetFolder))
+                    : [],
+                collections: Array.isArray(headerObj.collections.collections)
+                    ? headerObj.collections.collections.map(c => ({
+                        ...c,
+                        paths: Array.isArray(c.paths) ? c.paths.map(p => fromRelativePosixPath(p, targetFolder)) : []
+                    }))
+                    : []
+            };
+            const { collectionsJson } = getDbPaths(newLibId);
+            writeFileAtomic(collectionsJson, JSON.stringify(remappedCols, null, 2));
+        }
+
+        // Register imported library in libraries.json
+        const libsFile = getLibrariesFile();
+        let existingLibs = [];
+        if (fs.existsSync(libsFile)) {
+            try { existingLibs = JSON.parse(fs.readFileSync(libsFile, 'utf8')) || []; } catch (_) {}
+        }
+
+        const itemCount = Object.keys(remappedDb).length;
+        const newLibEntry = {
+            id: newLibId,
+            name: libName,
+            path: targetFolder,
+            recursive: Boolean(headerObj.library && headerObj.library.recursive),
+            skipDuplicates: Boolean(headerObj.library && headerObj.library.skipDuplicates),
+            imageCount: itemCount,
+            lastUpdated: Date.now()
+        };
+        existingLibs.push(newLibEntry);
+        writeFileAtomic(libsFile, JSON.stringify(existingLibs, null, 2));
+
+        return { success: true, library: newLibEntry, itemCount };
+    } catch (error) {
+        console.error('Database import error:', error);
+        return { success: false, error: error.message };
+    }
+});
+
 ipcMain.handle('open-external', async (event, url) => {
     try {
         const parsed = new URL(url);
