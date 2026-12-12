@@ -1398,7 +1398,7 @@ class CanvasRenderer {
         ctx.restore();
     }
 
-    // On-subject minimal sci-fi infographic callout: corner brackets, coordinates, vector signature
+    // On-subject minimal sci-fi infographic callout: semantic identity, tags, palette, specs & cluster telemetry
     _drawSubjectTelemetry(ctx, entry, drawW, drawH, alpha) {
         if (alpha <= 0.04) return;
         const { item, index, screenX, screenY } = entry;
@@ -1409,19 +1409,15 @@ class CanvasRenderer {
 
         ctx.save();
         // 1. Hairline corner registration brackets (┌ ┐ └ ┘)
-        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.82 * alpha).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.85 * alpha).toFixed(3)})`;
         ctx.lineWidth = 1;
         const xL = left - pad, xR = left + drawW + pad;
         const yT = top - pad, yB = top + drawH + pad;
 
         ctx.beginPath();
-        // Top-left
         ctx.moveTo(xL, yT + bLen); ctx.lineTo(xL, yT); ctx.lineTo(xL + bLen, yT);
-        // Top-right
         ctx.moveTo(xR - bLen, yT); ctx.lineTo(xR, yT); ctx.lineTo(xR, yT + bLen);
-        // Bottom-left
         ctx.moveTo(xL, yB - bLen); ctx.lineTo(xL, yB); ctx.lineTo(xL + bLen, yB);
-        // Bottom-right
         ctx.moveTo(xR - bLen, yB); ctx.lineTo(xR, yB); ctx.lineTo(xR, yB - bLen);
         ctx.stroke();
 
@@ -1434,71 +1430,211 @@ class CanvasRenderer {
         ctx.moveTo(xR, screenY - 4); ctx.lineTo(xR, screenY + 4);
         ctx.stroke();
 
-        // Only draw full elbow callout if subject is reasonably sized on screen
+        // Only draw full infographic callout if subject is reasonably sized on screen
         if (Math.max(drawW, drawH) >= 54) {
-            const onRight = xR + 178 < this.displayWidth;
+            const skipTags = new Set(['static', 'video']);
+            const tags = (item.keywords || [])
+                .map(k => (typeof k === 'string' ? k : (k && k.className) || '').trim())
+                .filter(t => t && !skipTags.has(t.toLowerCase()));
+
+            const primaryConcept = (tags[0] || (item.name || '').replace(/\.[^/.]+$/, '') || `NODE ${index + 1}`).toUpperCase();
+            const subTags = tags.slice(1, 5).map(t => t.toUpperCase());
+
+            // Compute live semantic context / cluster metrics
+            let contextLabel = '';
+            let contextRatio = null;
+            if (this.highlightOriginIndex === index && Array.isArray(this.highlightNeighborIndices) && this.highlightNeighborIndices.length > 1) {
+                const peers = this.highlightNeighborIndices.filter(n => n.idx !== index);
+                if (peers.length > 0) {
+                    const topSim = Math.max(0, peers[0].sim || 0);
+                    const avgSim = peers.reduce((acc, n) => acc + Math.max(0, n.sim || 0), 0) / peers.length;
+                    contextLabel = `CLUSTER ${peers.length} · TOP ${Math.round(topSim * 100)}% · AVG ${Math.round(avgSim * 100)}%`;
+                    contextRatio = Math.max(0, Math.min(1, topSim));
+                }
+            } else if (item.similarity !== undefined && item.similarity !== null) {
+                const pct = Math.round(Math.max(0, item.similarity) * 100);
+                contextLabel = `SIMILARITY · ${pct}%`;
+                contextRatio = Math.max(0, Math.min(1, item.similarity));
+            } else if (item._queryScore !== undefined && item._queryScore !== null) {
+                const pct = Math.round(Math.max(0, item._queryScore) * 100);
+                contextLabel = `AI MATCH · ${pct}%`;
+                contextRatio = Math.max(0, Math.min(1, item._queryScore));
+            }
+
+            const hasPalette = (Array.isArray(item.palette) && item.palette.length > 0) || (Array.isArray(item.color) && item.color.length >= 3);
+            const hasSubTags = subTags.length > 0;
+            const hasContext = Boolean(contextLabel);
+
+            const cardW = 236;
+            const cardH = 24 + (hasSubTags ? 18 : 0) + ((hasPalette || item.width) ? 18 : 0) + (hasContext ? 19 : 0) + 18;
+
+            const onRight = xR + 24 + cardW < this.displayWidth - 10;
             const dir = onRight ? 1 : -1;
             const ax = onRight ? xR : xL;
             const ay = yT + 14;
             const elbowX = ax + dir * 20;
-            const elbowY = ay - 12;
-            const lineEndX = elbowX + dir * 138;
+            let cardX = onRight ? elbowX : (elbowX - cardW);
+            let cardY = ay - 16;
+            cardY = Math.max(12, Math.min(this.displayHeight - cardH - 12, cardY));
+            cardX = Math.max(10, Math.min(this.displayWidth - cardW - 10, cardX));
 
-            // Elbow leader wire + white square anchor
-            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.62 * alpha).toFixed(3)})`;
+            // Elbow leader wire + anchor square connecting subject bracket to card header
+            const wireTargetX = onRight ? cardX : (cardX + cardW);
+            const wireTargetY = cardY + 9;
+            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.68 * alpha).toFixed(3)})`;
             ctx.beginPath();
             ctx.moveTo(ax, ay);
-            ctx.lineTo(elbowX, elbowY);
-            ctx.lineTo(lineEndX, elbowY);
+            ctx.lineTo(elbowX, wireTargetY);
+            ctx.lineTo(wireTargetX, wireTargetY);
             ctx.stroke();
             ctx.fillStyle = `rgba(255, 255, 255, ${(0.95 * alpha).toFixed(3)})`;
             ctx.fillRect(ax - 2, ay - 2, 4, 4);
 
-            // Inverted white tag pill (DUCD4 style)
-            const nodeId = `NODE_${String(index + 1).padStart(4, '0')}`;
-            const rawName = (item.name || '').replace(/\.[^/.]+$/, '').toUpperCase();
-            const shortName = rawName.length > 16 ? rawName.slice(0, 15) + '…' : rawName;
-            const label = `${nodeId}  ${shortName}`;
+            // Dark translucent backing plate + hairline technical frame
+            ctx.fillStyle = `rgba(7, 7, 7, ${(0.88 * alpha).toFixed(3)})`;
+            ctx.fillRect(cardX, cardY, cardW, cardH);
+            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.24 * alpha).toFixed(3)})`;
+            ctx.strokeRect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
+
+            // Row 1: Inverted white header bar (Primary AI Concept + Aesthetic Score)
+            const headerH = 18;
+            ctx.fillStyle = `rgba(255, 255, 255, ${(0.95 * alpha).toFixed(3)})`;
+            ctx.fillRect(cardX, cardY, cardW, headerH);
+
+            const hasScore = item.aestheticScore !== undefined && item.aestheticScore !== null;
+            const rightBadge = hasScore ? `AES ${item.aestheticScore.toFixed(1)}` : `#${String(index + 1).padStart(4, '0')}`;
 
             ctx.font = '700 9px "Roboto Mono", monospace';
-            const pillW = Math.min(180, ctx.measureText(label).width + 10);
-            const pillX = onRight ? elbowX + 2 : elbowX - pillW - 2;
-            const pillY = elbowY - 15;
-
-            ctx.fillStyle = `rgba(255, 255, 255, ${(0.94 * alpha).toFixed(3)})`;
-            ctx.fillRect(pillX, pillY, pillW, 13);
             ctx.fillStyle = '#050505';
-            ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
-            ctx.fillText(label, pillX + 5, pillY + 7, pillW - 10);
+            ctx.textAlign = 'right';
+            const badgeW = ctx.measureText(rightBadge).width;
+            ctx.fillText(rightBadge, cardX + cardW - 6, cardY + headerH / 2 + 0.5);
 
-            // Coordinates line underneath
+            ctx.textAlign = 'left';
+            const maxTitleW = cardW - badgeW - 18;
+            let titleText = primaryConcept;
+            while (titleText.length > 4 && ctx.measureText(titleText).width > maxTitleW) {
+                titleText = titleText.slice(0, -2) + '…';
+            }
+            ctx.fillText(titleText, cardX + 6, cardY + headerH / 2 + 0.5);
+
+            let cursorY = cardY + headerH + 6;
+            const innerX = cardX + 6;
+            const innerRight = cardX + cardW - 6;
+
+            // Row 2: Secondary AI Concept Chips
+            if (hasSubTags) {
+                ctx.font = '600 7.5px "Roboto Mono", monospace';
+                let chipX = innerX;
+                for (let t = 0; t < subTags.length; t++) {
+                    const tag = subTags[t];
+                    const tw = ctx.measureText(tag).width + 8;
+                    if (chipX + tw > innerRight) break;
+                    ctx.fillStyle = `rgba(255, 255, 255, ${(0.07 * alpha).toFixed(3)})`;
+                    ctx.fillRect(chipX, cursorY, tw, 13);
+                    ctx.strokeStyle = `rgba(255, 255, 255, ${(0.24 * alpha).toFixed(3)})`;
+                    ctx.strokeRect(chipX + 0.5, cursorY + 0.5, tw - 1, 12);
+                    ctx.fillStyle = `rgba(235, 235, 235, ${(0.9 * alpha).toFixed(3)})`;
+                    ctx.textAlign = 'left';
+                    ctx.fillText(tag, chipX + 4, cursorY + 7);
+                    chipX += tw + 4;
+                }
+                cursorY += 18;
+            }
+
+            // Row 3: Real Color Palette Swatches + Dominant Hex + Dimensions / Format
+            if (hasPalette || item.width) {
+                const swatches = (Array.isArray(item.palette) && item.palette.length > 0)
+                    ? item.palette.slice(0, 4)
+                    : (Array.isArray(item.color) && item.color.length >= 3 ? [item.color] : []);
+
+                let sx = innerX;
+                for (let c = 0; c < swatches.length; c++) {
+                    const rgb = swatches[c];
+                    if (!Array.isArray(rgb) || rgb.length < 3) continue;
+                    ctx.fillStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha.toFixed(3)})`;
+                    ctx.fillRect(sx, cursorY + 2, 10, 9);
+                    ctx.strokeStyle = `rgba(255, 255, 255, ${(0.28 * alpha).toFixed(3)})`;
+                    ctx.strokeRect(sx + 0.5, cursorY + 2.5, 9, 8);
+                    sx += 12;
+                }
+
+                if (swatches.length > 0 && Array.isArray(swatches[0])) {
+                    const hex = '#' + swatches[0].slice(0, 3).map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
+                    ctx.font = '500 7.5px "Roboto Mono", monospace';
+                    ctx.fillStyle = `rgba(195, 195, 195, ${(0.82 * alpha).toFixed(3)})`;
+                    ctx.textAlign = 'left';
+                    ctx.fillText(hex, sx + 2, cursorY + 7);
+                }
+
+                // Right-aligned resolution & extension
+                const ext = item.path ? (item.path.split('.').pop() || '').toUpperCase().slice(0, 4) : '';
+                const dimPart = (item.width && item.height) ? `${item.width}×${item.height}` : '';
+                const specStr = [dimPart, ext].filter(Boolean).join(' · ');
+                if (specStr) {
+                    ctx.font = '500 7.5px "Roboto Mono", monospace';
+                    ctx.fillStyle = `rgba(180, 180, 180, ${(0.78 * alpha).toFixed(3)})`;
+                    ctx.textAlign = 'right';
+                    ctx.fillText(specStr, innerRight, cursorY + 7);
+                }
+                cursorY += 18;
+            }
+
+            // Row 4: Cluster / Similarity Match Meter (when scanning or sorting by similarity)
+            if (hasContext) {
+                ctx.font = '600 7.5px "Roboto Mono", monospace';
+                ctx.fillStyle = `rgba(255, 255, 255, ${(0.88 * alpha).toFixed(3)})`;
+                ctx.textAlign = 'left';
+                ctx.fillText(contextLabel, innerX, cursorY + 5);
+
+                if (contextRatio !== null) {
+                    const barY = cursorY + 11;
+                    const barW = cardW - 12;
+                    ctx.fillStyle = `rgba(255, 255, 255, ${(0.15 * alpha).toFixed(3)})`;
+                    ctx.fillRect(innerX, barY, barW, 2);
+                    ctx.fillStyle = `rgba(255, 255, 255, ${(0.92 * alpha).toFixed(3)})`;
+                    ctx.fillRect(innerX, barY, Math.round(barW * contextRatio), 2);
+                }
+                cursorY += 19;
+            }
+
+            // Row 5 (Footer): Labeled SigLIP Vector Signature + Compact Coordinates
+            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.14 * alpha).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(innerX, cursorY - 2);
+            ctx.lineTo(innerRight, cursorY - 2);
+            ctx.stroke();
+
+            ctx.font = '500 7px "Roboto Mono", monospace';
+            ctx.fillStyle = `rgba(155, 155, 155, ${(0.78 * alpha).toFixed(3)})`;
+            ctx.textAlign = 'left';
+            ctx.fillText('VEC', innerX, cursorY + 7);
+
+            const feat = item.features;
+            if (feat && feat.length >= 20) {
+                const bars = 20;
+                const stride = Math.max(1, Math.floor(feat.length / bars));
+                const baseY = cursorY + 12;
+                const barStartX = innerX + 20;
+                ctx.fillStyle = `rgba(255, 255, 255, ${(0.68 * alpha).toFixed(3)})`;
+                for (let b = 0; b < bars; b++) {
+                    const v = Math.min(1, Math.abs(feat[b * stride]) * 9.5);
+                    const bh = Math.max(1, Math.round(v * 9));
+                    ctx.fillRect(barStartX + b * 3, baseY - bh, 1.8, bh);
+                }
+            }
+
             const cxVal = this.is3D ? (item.x3 || 0) : (item.x || 0);
             const cyVal = this.is3D ? (item.y3 || 0) : (item.y || 0);
             const czVal = this.is3D ? (item.z3 || 0) : 0;
             const coordStr = this.is3D
-                ? `X ${cxVal >= 0 ? '+' : ''}${cxVal.toFixed(0)}  Y ${cyVal >= 0 ? '+' : ''}${cyVal.toFixed(0)}  Z ${czVal >= 0 ? '+' : ''}${czVal.toFixed(0)}`
-                : `X ${cxVal >= 0 ? '+' : ''}${cxVal.toFixed(0)}  Y ${cyVal >= 0 ? '+' : ''}${cyVal.toFixed(0)}`;
-            ctx.font = '400 8px "Roboto Mono", monospace';
-            ctx.fillStyle = `rgba(220, 220, 220, ${(0.78 * alpha).toFixed(3)})`;
-            const textX = onRight ? elbowX + 2 : elbowX - 138;
-            ctx.fillText(coordStr, textX, elbowY + 9);
-
-            // Tiny 22-bar live Vector Signature sparkline (from real SigLIP embedding!)
-            const feat = item.features;
-            if (feat && feat.length >= 22) {
-                const bars = 22;
-                const stride = Math.max(1, Math.floor(feat.length / bars));
-                const baseY = elbowY + 28;
-                ctx.fillStyle = `rgba(255, 255, 255, ${(0.68 * alpha).toFixed(3)})`;
-                for (let b = 0; b < bars; b++) {
-                    const v = Math.min(1, Math.abs(feat[b * stride]) * 9.5);
-                    const bh = Math.max(1, Math.round(v * 11));
-                    ctx.fillRect(textX + b * 4, baseY - bh, 2, bh);
-                }
-                ctx.fillStyle = `rgba(255, 255, 255, ${(0.24 * alpha).toFixed(3)})`;
-                ctx.fillRect(textX, baseY + 1, bars * 4 - 2, 1);
-            }
+                ? `${cxVal.toFixed(0)},${cyVal.toFixed(0)},${czVal.toFixed(0)}`
+                : `X${cxVal >= 0 ? '+' : ''}${cxVal.toFixed(0)} Y${cyVal >= 0 ? '+' : ''}${cyVal.toFixed(0)}`;
+            ctx.font = '400 7.5px "Roboto Mono", monospace';
+            ctx.fillStyle = `rgba(170, 170, 170, ${(0.76 * alpha).toFixed(3)})`;
+            ctx.textAlign = 'right';
+            ctx.fillText(coordStr, innerRight, cursorY + 7);
         }
 
         ctx.restore();
