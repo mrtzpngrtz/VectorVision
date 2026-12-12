@@ -964,6 +964,20 @@ class CanvasRenderer {
                 }
             }
 
+            if (this.highlightOriginIndex !== null && this._highlightBlend > 0.02 && this.highlightOriginIndex !== this.hoveredItem) {
+                const oItem = this.items[this.highlightOriginIndex];
+                if (oItem && (!this.discoveryFocusPath || oItem.path !== this.discoveryFocusPath)) {
+                    this.drawEntry({
+                        item: oItem,
+                        index: this.highlightOriginIndex,
+                        screenX: (oItem.x || 0) * cam.scale + cam.x,
+                        screenY: (oItem.y || 0) * cam.scale + cam.y,
+                        size: tileScreenPx,
+                        depth: 0
+                    }, false, 0);
+                }
+            }
+
             if (this.hoveredItem !== null && this.items[this.hoveredItem]) {
                 const item = this.items[this.hoveredItem];
                 this.drawEntry({
@@ -987,6 +1001,7 @@ class CanvasRenderer {
         let hoveredEntry = null;
         let discoveryHeroEntry = null;
         let prevHeroEntry = null;
+        let scanOriginEntry = null;
         for (let i = 0; i < visible.length; i++) {
             const entry = visible[i];
             if (entry.index === this.hoveredItem) {
@@ -999,6 +1014,10 @@ class CanvasRenderer {
             }
             if (this.prevDiscoveryFocusPath && this._prevHeroWeight > 0.005 && entry.item.path === this.prevDiscoveryFocusPath) {
                 prevHeroEntry = entry;
+                continue;
+            }
+            if (this.highlightOriginIndex === entry.index && this._highlightBlend > 0.02) {
+                scanOriginEntry = entry;
                 continue;
             }
             this.drawEntry(entry, false, 0);
@@ -1018,6 +1037,10 @@ class CanvasRenderer {
 
         if (discoveryHeroEntry) {
             this.drawEntry(discoveryHeroEntry, false, this._heroWeight);
+        }
+
+        if (scanOriginEntry) {
+            this.drawEntry(scanOriginEntry, false, 0);
         }
 
         if (hoveredEntry) {
@@ -1064,48 +1087,79 @@ class CanvasRenderer {
         return visible;
     }
 
-    // Draw chamfered/orthogonal sci-fi circuit routing link (Detroit Underground DUCD4 style)
-    _drawTechLink(ctx, x1, y1, x2, y2, alpha, rankIdx = -1, sim = 0) {
+    _getSharedTagBetween(itemA, itemB) {
+        if (!itemA || !itemB || !itemA.keywords || !itemB.keywords) return '';
+        const skip = new Set(['static', 'video']);
+        const setA = new Set(
+            itemA.keywords.map(k => (typeof k === 'string' ? k : (k && k.className) || '').toLowerCase()).filter(t => t && !skip.has(t))
+        );
+        for (const k of itemB.keywords) {
+            const t = (typeof k === 'string' ? k : (k && k.className) || '').toLowerCase();
+            if (t && setA.has(t)) return t.toUpperCase();
+        }
+        return '';
+    }
+
+    // Draw crisp high-contrast chamfered sci-fi circuit routing link (Detroit Underground DUCD4 style)
+    _drawTechLink(ctx, x1, y1, x2, y2, alpha, rankIdx = -1, sim = 0, sharedTag = '') {
         const dx = x2 - x1;
         const dy = y2 - y1;
         const absDx = Math.abs(dx);
         const absDy = Math.abs(dy);
 
-        ctx.strokeStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
-        ctx.lineWidth = rankIdx >= 0 && rankIdx < 4 ? 1.1 : 0.85;
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        // 45-degree chamfer elbow routing
-        if (absDx > absDy) {
-            const midX = x1 + Math.sign(dx) * (absDx - absDy);
-            ctx.lineTo(midX, y1);
-            ctx.lineTo(x2, y2);
-        } else {
-            const midY = y1 + Math.sign(dy) * (absDy - absDx);
-            ctx.lineTo(x1, midY);
-            ctx.lineTo(x2, y2);
-        }
+        const tracePath = () => {
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            // 45-degree chamfer elbow routing
+            if (absDx > absDy) {
+                const midX = x1 + Math.sign(dx) * (absDx - absDy);
+                ctx.lineTo(midX, y1);
+                ctx.lineTo(x2, y2);
+            } else {
+                const midY = y1 + Math.sign(dy) * (absDy - absDx);
+                ctx.lineTo(x1, midY);
+                ctx.lineTo(x2, y2);
+            }
+        };
+
+        // Subtle dark under-stroke keeps white circuit wires razor-clear across bright thumbnails
+        ctx.strokeStyle = `rgba(0, 0, 0, ${(Math.min(0.65, alpha * 0.85)).toFixed(3)})`;
+        ctx.lineWidth = rankIdx >= 0 && rankIdx < 4 ? 3.2 : 2.4;
+        tracePath();
         ctx.stroke();
 
-        // Crisp 3x3 square terminal dot at target node
-        ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.92, alpha * 1.9).toFixed(3)})`;
-        ctx.fillRect(x2 - 1.5, y2 - 1.5, 3, 3);
+        // Crisp luminous white circuit wire
+        ctx.strokeStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = rankIdx >= 0 && rankIdx < 4 ? 1.45 : (rankIdx < 9 ? 1.15 : 0.9);
+        tracePath();
+        ctx.stroke();
 
-        // Inverted micro slot tag on strongest matches (01 · 94%)
-        if (rankIdx >= 0 && rankIdx < 7 && Math.hypot(dx, dy) > 48) {
-            const label = `${String(rankIdx + 1).padStart(2, '0')} · ${Math.round(Math.max(0, sim) * 100)}%`;
-            ctx.font = '700 8px "Roboto Mono", monospace';
+        // Crisp 4x4 square terminal dot at target node
+        ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.98, alpha * 1.35).toFixed(3)})`;
+        ctx.fillRect(x2 - 2, y2 - 2, 4, 4);
+
+        // Inverted micro slot tag on top 10 matches (with shared AI concept on top 4!)
+        if (rankIdx >= 0 && rankIdx < 10 && Math.hypot(dx, dy) > 42) {
+            const pctStr = `${Math.round(Math.max(0, sim) * 100)}%`;
+            const shortTag = (rankIdx < 4 && sharedTag)
+                ? (sharedTag.length > 11 ? sharedTag.slice(0, 10) + '…' : sharedTag)
+                : '';
+            const label = shortTag
+                ? `${String(rankIdx + 1).padStart(2, '0')} · ${pctStr} · ${shortTag}`
+                : `${String(rankIdx + 1).padStart(2, '0')} · ${pctStr}`;
+
+            ctx.font = '700 8.5px "Roboto Mono", monospace';
             const tw = ctx.measureText(label).width;
-            const px = x2 + (dx >= 0 ? 7 : -(tw + 15));
-            const py = y2 - 6;
-            const tagAlpha = Math.min(0.92, alpha * 2.1);
+            const px = x2 + (dx >= 0 ? 8 : -(tw + 16));
+            const py = y2 - 7;
+            const tagAlpha = Math.min(0.96, alpha * 1.45);
 
             ctx.fillStyle = `rgba(255, 255, 255, ${tagAlpha.toFixed(3)})`;
-            ctx.fillRect(px, py, tw + 8, 12);
+            ctx.fillRect(px, py, tw + 8, 13);
             ctx.fillStyle = '#050505';
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
-            ctx.fillText(label, px + 4, py + 6.5);
+            ctx.fillText(label, px + 4, py + 7);
         }
     }
 
@@ -1124,8 +1178,10 @@ class CanvasRenderer {
             if (!target) continue;
             const tx = (target.x || 0) * cam.scale + cam.x;
             const ty = (target.y || 0) * cam.scale + cam.y;
-            const alpha = Math.max(0.14, Math.min(0.55, neighbor.sim * 0.62)) * blend;
-            this._drawTechLink(ctx, ox, oy, tx, ty, alpha, rank, neighbor.sim);
+            const rankBoost = rank < 4 ? 0.24 : (rank < 9 ? 0.12 : 0);
+            const alpha = Math.max(0.24, Math.min(0.86, neighbor.sim * 0.72 + rankBoost)) * blend;
+            const sharedTag = rank < 4 ? this._getSharedTagBetween(originItem, target) : '';
+            this._drawTechLink(ctx, ox, oy, tx, ty, alpha, rank, neighbor.sim, sharedTag);
             rank++;
         }
         ctx.restore();
@@ -1265,6 +1321,7 @@ class CanvasRenderer {
         let hoveredEntry = null;
         let discoveryHeroEntry = null;
         let prevHeroEntry = null;
+        let scanOriginEntry = null;
         for (let i = 0; i < visible.length; i++) {
             const entry = visible[i];
             if (entry.index === this.hoveredItem) {
@@ -1277,6 +1334,10 @@ class CanvasRenderer {
             }
             if (this.prevDiscoveryFocusPath && this._prevHeroWeight > 0.005 && entry.item.path === this.prevDiscoveryFocusPath) {
                 prevHeroEntry = entry;
+                continue;
+            }
+            if (this.highlightOriginIndex === entry.index && this._highlightBlend > 0.02) {
+                scanOriginEntry = entry;
                 continue;
             }
             this.drawEntry(entry, false, 0);
@@ -1293,8 +1354,10 @@ class CanvasRenderer {
                     if (neighbor.idx === originIdx) continue;
                     const target = entryByIndex.get(neighbor.idx);
                     if (!target) continue;
-                    const alpha = Math.max(0.14, Math.min(0.55, neighbor.sim * 0.62)) * blend;
-                    this._drawTechLink(ctx, origin.screenX, origin.screenY, target.screenX, target.screenY, alpha, rank, neighbor.sim);
+                    const rankBoost = rank < 4 ? 0.24 : (rank < 9 ? 0.12 : 0);
+                    const alpha = Math.max(0.24, Math.min(0.86, neighbor.sim * 0.72 + rankBoost)) * blend;
+                    const sharedTag = rank < 4 ? this._getSharedTagBetween(origin.item, target.item) : '';
+                    this._drawTechLink(ctx, origin.screenX, origin.screenY, target.screenX, target.screenY, alpha, rank, neighbor.sim, sharedTag);
                     rank++;
                 }
                 ctx.restore();
@@ -1315,6 +1378,11 @@ class CanvasRenderer {
         if (discoveryHeroEntry) {
             ctx.imageSmoothingEnabled = true;
             this.drawEntry(discoveryHeroEntry, false, this._heroWeight);
+        }
+
+        if (scanOriginEntry) {
+            ctx.imageSmoothingEnabled = true;
+            this.drawEntry(scanOriginEntry, false, 0);
         }
 
         if (hoveredEntry) {
@@ -1764,22 +1832,29 @@ class CanvasRenderer {
             opacity *= isDiscoveryHero ? (fogAlpha + (1 - fogAlpha) * heroWeight) : fogAlpha;
         }
 
-        if (isHovered) {
-            size = Math.max(size * this._hoverScale, 64);
-            opacity = 1;
-        } else if (isDiscoveryHero) {
+        const minVp = Math.min(this.displayWidth || 900, this.displayHeight || 700);
+        if (isDiscoveryHero) {
             // Generous, commanding focus size with silky smooth scaling from base size -> full hero
-            const minVp = Math.min(this.displayWidth || 900, this.displayHeight || 700);
-            const maxHeroPx = Math.min(minVp * 0.62, 620);
+            const maxHeroPx = Math.min(minVp * 0.64, 640);
             const targetHeroPx = this.is3D
-                ? Math.min(maxHeroPx, Math.max(size * 2.2, minVp * 0.46))
-                : Math.min(maxHeroPx, Math.max(size * 2.25, Math.min(minVp * 0.54, 480), 230));
+                ? Math.min(maxHeroPx, Math.max(size * 2.35, minVp * 0.48))
+                : Math.min(maxHeroPx, Math.max(size * 2.4, Math.min(minVp * 0.56, 500), 250));
             size = size + (targetHeroPx - size) * heroWeight;
+            if (isHovered) opacity = 1;
+        } else if (isShiftHighlightOrigin) {
+            // Prominent enlarged center anchor for Find Similar, Shift+Hover & Link Scan!
+            const maxScanPx = Math.min(minVp * 0.52, 500);
+            const targetScanPx = Math.min(maxScanPx, Math.max(size * 2.45, Math.min(minVp * 0.4, 340), 220));
+            size = size + (targetScanPx - size) * this._highlightBlend;
+            opacity = 1;
+        } else if (isHovered) {
+            size = Math.max(size * this._hoverScale, 72);
+            opacity = 1;
         }
 
         // Compute zero-cost pre-blurred Depth of Field tier (0 = sharp, 1 = soft blur, 2 = deep bokeh)
         let dofTier = 0;
-        if (this.dofIntensity > 0 && !isHovered && heroWeight < 0.35) {
+        if (this.dofIntensity > 0 && !isHovered && !isShiftHighlightOrigin && heroWeight < 0.35) {
             if (this.is3D) {
                 const distFromFocus = Math.abs(depth - this.focalDepth);
                 const coc = (distFromFocus / Math.max(220, 1450 - this.dofIntensity * 950)) * this.dofIntensity;
@@ -1856,13 +1931,13 @@ class CanvasRenderer {
 
             if (opacity !== 1) ctx.globalAlpha = opacity;
 
-            const useShadow = isHovered || heroWeight > 0.08;
+            const useShadow = isHovered || heroWeight > 0.08 || isShiftHighlightOrigin;
             if (useShadow) {
                 ctx.save();
-                const sw = isHovered ? 1 : heroWeight;
-                ctx.shadowColor = `rgba(0, 0, 0, ${(0.85 * sw).toFixed(2)})`;
-                ctx.shadowBlur = isHovered ? 20 : Math.round(30 * sw);
-                ctx.shadowOffsetY = isHovered ? 6 : Math.round(12 * sw);
+                const sw = isHovered ? 1 : Math.max(heroWeight, isShiftHighlightOrigin ? this._highlightBlend : 0);
+                ctx.shadowColor = `rgba(0, 0, 0, ${(0.88 * sw).toFixed(2)})`;
+                ctx.shadowBlur = Math.round(28 * sw);
+                ctx.shadowOffsetY = Math.round(10 * sw);
             }
 
             const left = screenX - drawW / 2;
@@ -1923,6 +1998,14 @@ class CanvasRenderer {
         const isRef = this.referencePath && item.path === this.referencePath;
         const isVibeA = this.vibeStartPath && item.path === this.vibeStartPath;
         const isVibeB = this.vibeEndPath && item.path === this.vibeEndPath;
+
+        // Subtle luminous crisp border on linked neighbors so connections read clearly
+        const isLinkedPeer = this._scanDimBlend > 0.05 && this._highlightSet.has(index) && !isShiftHighlightOrigin && !isDiscoveryHero;
+        if (isLinkedPeer) {
+            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.42 * this._highlightBlend).toFixed(3)})`;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(left - 0.5, top - 0.5, drawW + 1, drawH + 1);
+        }
 
         if (isHovered || isSelected) {
             ctx.strokeStyle = '#ffffff';

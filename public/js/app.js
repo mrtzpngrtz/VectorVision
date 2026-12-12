@@ -312,7 +312,10 @@ if (renderCanvas) {
                 if (!isShiftPressed) updateDataOverlay(null);
             }
             if (isHighlighting && !(isDiscoveryActive && discoveryStyle === 'scan')) {
-                if (isShiftPressed) {
+                const keepSimilarityWeb = currentSort === 'similarity' && Boolean(similarityReferenceImage) && !isShiftPressed;
+                if (keepSimilarityWeb) {
+                    // Preserve Find Similar connection web while browsing neighbors
+                } else if (isShiftPressed) {
                     // Grace debounce so crossing tiny gaps between tiles never flashes the scan effect
                     if (highlightClearTimer) clearTimeout(highlightClearTimer);
                     highlightClearTimer = setTimeout(() => {
@@ -3070,6 +3073,10 @@ async function setSorting(mode) {
     updateVibeAnchorDisplay();
     updateHudHint();
 
+    if (mode !== 'similarity' && isHighlighting && !(isDiscoveryActive && discoveryStyle === 'scan')) {
+        clearHighlight(true);
+    }
+
     if (images.length === 0) return;
 
     if (mode === 'vibe') {
@@ -3341,18 +3348,34 @@ function highlightNeighbors(targetIndex, opts = {}) {
         .filter(m => m.idx !== targetIndex)
         .slice(0, 5)
         .map(m => ({ item: items[m.idx], sim: m.sim }));
+    const modeLabel = opts.fromDiscovery
+        ? (discoveryContextText || 'DISCOVERY · LINK SCAN')
+        : (opts.fromSimilarity ? 'SIMILARITY · TOP MATCHES' : 'SHIFT · LINK SCAN');
     updateDataOverlay(target, {
-        forceShow: true,
-        showPreview: true,
+        forceShow: !opts.fromSimilarity,
+        showPreview: !opts.fromSimilarity,
         links: linkedEntries,
-        modeLabel: opts.fromDiscovery ? (discoveryContextText || 'DISCOVERY · LINK SCAN') : 'SHIFT · LINK SCAN'
+        modeLabel
     });
 }
 
-function clearHighlight() {
+function showSimilarityReferenceLinks() {
+    if (!renderer || currentSort !== 'similarity' || !similarityReferenceImage) return;
+    const refIdx = renderer.items.findIndex(v => v.path === similarityReferenceImage.path);
+    if (refIdx >= 0) {
+        highlightNeighbors(refIdx, { fromSimilarity: true });
+    }
+}
+
+function clearHighlight(force = false) {
     if (highlightClearTimer) {
         clearTimeout(highlightClearTimer);
         highlightClearTimer = null;
+    }
+    // If releasing Shift while in Similarity Sort, smoothly restore the REF connection web
+    if (!force && currentSort === 'similarity' && similarityReferenceImage && !isShiftPressed) {
+        showSimilarityReferenceLinks();
+        return;
     }
     if (!isHighlighting) return;
     isHighlighting = false;
@@ -3807,6 +3830,7 @@ async function sortBySimilarity(sourceList = null) {
 
     displayImages(scored);
     zoomToSimilarityCenter();
+    showSimilarityReferenceLinks();
 }
 
 function zoomToSimilarityCenter() {
