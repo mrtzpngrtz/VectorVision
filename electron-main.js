@@ -1086,82 +1086,247 @@ ipcMain.handle('export-database', async (event, options = {}) => {
         }
 
         // Default: Portable Binary Bundle (.vvdb) with full Float32 embeddings + relative paths + collections
-        let totalFloats = 0;
-        for (const [, item] of entries) {
-            if (item && item.features && item.features.length) totalFloats += item.features.length;
-            if (item && item.visualFeatures && item.visualFeatures.length) totalFloats += item.visualFeatures.length;
-        }
-
-        const vecArray = new Float32Array(totalFloats);
-        let floatCursor = 0;
-        const metaItems = {};
-
-        for (const [key, item] of entries) {
-            if (!item) continue;
-            const fullPath = item.path || key;
-            const relKey = toRelativePosixPath(fullPath, rootPath);
-            const { features, visualFeatures, ...rest } = item;
-            const clean = { ...rest, path: relKey };
-
-            if (features && features.length) {
-                clean._fOff = floatCursor;
-                clean._fLen = features.length;
-                vecArray.set(features, floatCursor);
-                floatCursor += features.length;
-            }
-            if (visualFeatures && visualFeatures.length) {
-                clean._vOff = floatCursor;
-                clean._vLen = visualFeatures.length;
-                vecArray.set(visualFeatures, floatCursor);
-                floatCursor += visualFeatures.length;
-            }
-            metaItems[relKey] = clean;
-        }
-
-        const relCollections = {
-            favorites: Array.isArray(collectionsData.favorites)
-                ? collectionsData.favorites.map(p => toRelativePosixPath(p, rootPath))
-                : [],
-            collections: Array.isArray(collectionsData.collections)
-                ? collectionsData.collections.map(c => ({
-                    ...c,
-                    paths: Array.isArray(c.paths) ? c.paths.map(p => toRelativePosixPath(p, rootPath)) : []
-                }))
-                : []
-        };
-
-        const headerObj = {
-            version: 1,
-            exportedAt: Date.now(),
-            library: {
-                name: (libraryMeta && libraryMeta.name) || safeName,
-                path: rootPath,
-                recursive: Boolean(libraryMeta && libraryMeta.recursive),
-                skipDuplicates: Boolean(libraryMeta && libraryMeta.skipDuplicates)
-            },
-            itemCount: Object.keys(metaItems).length,
-            collections: relCollections,
-            items: metaItems
-        };
-
-        const headerJsonBuf = Buffer.from(JSON.stringify(headerObj), 'utf8');
-        const prefixBuf = Buffer.alloc(12);
-        prefixBuf.write('VVDB', 0, 4, 'ascii');
-        prefixBuf.writeUInt32LE(1, 4);
-        prefixBuf.writeUInt32LE(headerJsonBuf.length, 8);
-        const vecBuf = Buffer.from(vecArray.buffer, vecArray.byteOffset, vecArray.byteLength);
-
-        const fullBuf = Buffer.concat([prefixBuf, headerJsonBuf, vecBuf]);
+        const { buffer: fullBuf, itemCount } = buildVvdbBuffer(entries, collectionsData, libraryMeta, safeName, (fullPath) => toRelativePosixPath(fullPath, rootPath), null);
         writeFileAtomic(destPath, fullBuf);
         return {
             success: true,
             filePath: destPath,
             format: 'vvdb',
-            count: headerObj.itemCount,
+            count: itemCount,
             bytes: fullBuf.length
         };
     } catch (error) {
         console.error('Database export error:', error);
+        return { success: false, error: error.message };
+    }
+});
+
+function buildVvdbBuffer(entries, collectionsData, libraryMeta, safeName, pathMapper, portableMediaDir = null) {
+    let totalFloats = 0;
+    for (const [, item] of entries) {
+        if (item && item.features && item.features.length) totalFloats += item.features.length;
+        if (item && item.visualFeatures && item.visualFeatures.length) totalFloats += item.visualFeatures.length;
+    }
+
+    const vecArray = new Float32Array(totalFloats);
+    let floatCursor = 0;
+    const metaItems = {};
+
+    for (const [key, item] of entries) {
+        if (!item) continue;
+        const fullPath = item.path || key;
+        const relKey = pathMapper(fullPath);
+        const { features, visualFeatures, ...rest } = item;
+        const clean = { ...rest, path: relKey };
+
+        if (features && features.length) {
+            clean._fOff = floatCursor;
+            clean._fLen = features.length;
+            vecArray.set(features, floatCursor);
+            floatCursor += features.length;
+        }
+        if (visualFeatures && visualFeatures.length) {
+            clean._vOff = floatCursor;
+            clean._vLen = visualFeatures.length;
+            vecArray.set(visualFeatures, floatCursor);
+            floatCursor += visualFeatures.length;
+        }
+        metaItems[relKey] = clean;
+    }
+
+    const relCollections = {
+        favorites: Array.isArray(collectionsData.favorites)
+            ? collectionsData.favorites.map(p => pathMapper(p))
+            : [],
+        collections: Array.isArray(collectionsData.collections)
+            ? collectionsData.collections.map(c => ({
+                ...c,
+                paths: Array.isArray(c.paths) ? c.paths.map(p => pathMapper(p)) : []
+            }))
+            : []
+    };
+
+    const headerObj = {
+        version: 1,
+        exportedAt: Date.now(),
+        portableMediaDir: portableMediaDir || null,
+        library: {
+            name: (libraryMeta && libraryMeta.name) || safeName,
+            path: (libraryMeta && libraryMeta.path) || '',
+            recursive: Boolean(libraryMeta && libraryMeta.recursive),
+            skipDuplicates: Boolean(libraryMeta && libraryMeta.skipDuplicates)
+        },
+        itemCount: Object.keys(metaItems).length,
+        collections: relCollections,
+        items: metaItems
+    };
+
+    const headerJsonBuf = Buffer.from(JSON.stringify(headerObj), 'utf8');
+    const prefixBuf = Buffer.alloc(12);
+    prefixBuf.write('VVDB', 0, 4, 'ascii');
+    prefixBuf.writeUInt32LE(1, 4);
+    prefixBuf.writeUInt32LE(headerJsonBuf.length, 8);
+    const vecBuf = Buffer.from(vecArray.buffer, vecArray.byteOffset, vecArray.byteLength);
+
+    return {
+        buffer: Buffer.concat([prefixBuf, headerJsonBuf, vecBuf]),
+        itemCount: headerObj.itemCount
+    };
+}
+
+// Export self-contained portable folder: <Dest>/<Name>_VectorVision/ (library.vvdb + media/)
+ipcMain.handle('export-library-package', async (event, options = {}) => {
+    const { libraryId, libraryMeta } = options;
+    if (!libraryId) return { success: false, error: 'No library selected' };
+
+    const db = loadBinaryDatabase(libraryId);
+    if (!db || Object.keys(db).length === 0) {
+        return { success: false, error: 'Database is empty or not analyzed yet' };
+    }
+
+    const safeName = (libraryMeta && libraryMeta.name ? libraryMeta.name : libraryId)
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'library';
+
+    const folderPick = await dialog.showOpenDialog(mainWindow, {
+        title: `Choose Destination Folder for "${safeName}_VectorVision" Package`,
+        properties: ['openDirectory', 'createDirectory']
+    });
+
+    if (folderPick.canceled || !folderPick.filePaths || folderPick.filePaths.length === 0) {
+        return { success: false, cancelled: true };
+    }
+
+    const parentDest = folderPick.filePaths[0];
+    let packageDir = path.join(parentDest, `${safeName}_VectorVision`);
+    if (fs.existsSync(packageDir)) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        packageDir = path.join(parentDest, `${safeName}_VectorVision_${stamp}`);
+    }
+    const mediaDir = path.join(packageDir, 'media');
+    const rootPath = (libraryMeta && libraryMeta.path) ? libraryMeta.path : '';
+    const entries = Object.entries(db);
+
+    // Load collections if present
+    let collectionsData = { favorites: [], collections: [] };
+    const { collectionsJson } = getDbPaths(libraryId);
+    if (fs.existsSync(collectionsJson)) {
+        try {
+            collectionsData = JSON.parse(fs.readFileSync(collectionsJson, 'utf8')) || collectionsData;
+        } catch (_) {}
+    }
+
+    try {
+        await fs.promises.mkdir(mediaDir, { recursive: true });
+
+        // Build deterministic unique relative paths inside media/ for every entry
+        const usedRelPaths = new Set();
+        const pathMap = new Map(); // originalFullPath -> relPosixPath inside media/
+        const copyJobs = [];
+
+        for (const [key, item] of entries) {
+            if (!item) continue;
+            const fullPath = item.path || key;
+            let relPosix = toRelativePosixPath(fullPath, rootPath);
+            if (!relPosix || path.isAbsolute(relPosix) || /^[a-zA-Z]:[\\/]/.test(relPosix) || relPosix.startsWith('..')) {
+                relPosix = `_external/${path.basename(fullPath)}`;
+            }
+            // Prevent collisions if two external paths share a basename
+            if (usedRelPaths.has(relPosix.toLowerCase())) {
+                const parsed = path.posix.parse(relPosix);
+                let n = 1;
+                let candidate = `${parsed.dir ? parsed.dir + '/' : ''}${parsed.name}_${n}${parsed.ext}`;
+                while (usedRelPaths.has(candidate.toLowerCase())) {
+                    n++;
+                    candidate = `${parsed.dir ? parsed.dir + '/' : ''}${parsed.name}_${n}${parsed.ext}`;
+                }
+                relPosix = candidate;
+            }
+            usedRelPaths.add(relPosix.toLowerCase());
+            pathMap.set(fullPath, relPosix);
+            copyJobs.push({ src: fullPath, relPosix, dest: path.join(mediaDir, ...relPosix.split('/')) });
+        }
+
+        // Copy media files in parallel batches of 8 with live progress events
+        const total = copyJobs.length;
+        let completed = 0;
+        let copied = 0;
+        let skipped = 0;
+        let totalBytes = 0;
+        let jobCursor = 0;
+        let lastProgressAt = 0;
+
+        const sendProgress = (force = false, fileName = '') => {
+            const now = Date.now();
+            if (!force && now - lastProgressAt < 75) return;
+            lastProgressAt = now;
+            if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+                mainWindow.webContents.send('export-package-progress', {
+                    current: completed,
+                    total,
+                    copied,
+                    skipped,
+                    fileName
+                });
+            }
+        };
+
+        sendProgress(true, 'Preparing media folder...');
+
+        const CONCURRENCY = 8;
+        const workers = Array.from({ length: Math.min(CONCURRENCY, Math.max(1, total)) }, async () => {
+            while (jobCursor < total) {
+                const job = copyJobs[jobCursor++];
+                try {
+                    await fs.promises.mkdir(path.dirname(job.dest), { recursive: true });
+                    await fs.promises.copyFile(job.src, job.dest);
+                    try {
+                        const st = await fs.promises.stat(job.dest);
+                        totalBytes += st.size;
+                    } catch (_) {}
+                    copied++;
+                } catch (err) {
+                    skipped++;
+                }
+                completed++;
+                sendProgress(completed === total, path.basename(job.src));
+            }
+        });
+
+        await Promise.all(workers);
+
+        // Write portable library.vvdb referencing sibling media/ folder
+        const mappedLibraryMeta = {
+            ...(libraryMeta || {}),
+            recursive: true // Ensure subfolders inside media/ are always included on sync
+        };
+        const { buffer: vvdbBuf, itemCount } = buildVvdbBuffer(
+            entries,
+            collectionsData,
+            mappedLibraryMeta,
+            safeName,
+            (fullPath) => pathMap.get(fullPath) || toRelativePosixPath(fullPath, rootPath),
+            'media'
+        );
+
+        const vvdbPath = path.join(packageDir, 'library.vvdb');
+        writeFileAtomic(vvdbPath, vvdbBuf);
+        totalBytes += vvdbBuf.length;
+
+        // Open exported folder in Explorer so user sees their ready-to-copy portable bundle
+        shell.showItemInFolder(vvdbPath);
+
+        return {
+            success: true,
+            packageDir,
+            vvdbPath,
+            copied,
+            skipped,
+            count: itemCount,
+            bytes: totalBytes
+        };
+    } catch (error) {
+        console.error('Full package export error:', error);
         return { success: false, error: error.message };
     }
 });
@@ -1204,7 +1369,22 @@ ipcMain.handle('import-database', async () => {
         const libName = (headerObj.library && headerObj.library.name) || path.basename(srcFile, '.vvdb');
         let targetFolder = '';
 
-        if (origPath && fs.existsSync(origPath)) {
+        // Auto-detect bundled sibling media/ folder from a Full Package export (plug-and-play on USB / other PC!)
+        const bundledMediaName = headerObj.portableMediaDir || 'media';
+        const siblingMediaDir = path.join(path.dirname(srcFile), bundledMediaName);
+        if (fs.existsSync(siblingMediaDir) && fs.statSync(siblingMediaDir).isDirectory()) {
+            const choice = await dialog.showMessageBox(mainWindow, {
+                type: 'question',
+                buttons: ['Use Bundled Media Folder', 'Choose Different Folder…', 'Cancel'],
+                defaultId: 0,
+                cancelId: 2,
+                title: 'Import Portable Package',
+                message: `Import "${libName}" (${headerObj.itemCount || 0} items)`,
+                detail: `Bundled media folder detected next to database:\n${siblingMediaDir}\n\nLoad images directly from this portable package?`
+            });
+            if (choice.response === 2) return { success: false, cancelled: true };
+            if (choice.response === 0) targetFolder = siblingMediaDir;
+        } else if (origPath && fs.existsSync(origPath)) {
             const choice = await dialog.showMessageBox(mainWindow, {
                 type: 'question',
                 buttons: ['Use Original Folder', 'Choose Different Folder…', 'Cancel'],

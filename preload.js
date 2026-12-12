@@ -14,6 +14,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     loadDatabase: (libraryId) => ipcRenderer.invoke('load-database', libraryId),
     saveDatabase: (data, libraryId) => ipcRenderer.invoke('save-database', data, libraryId),
     exportDatabase: (options) => ipcRenderer.invoke('export-database', options),
+    exportLibraryPackage: (options) => ipcRenderer.invoke('export-library-package', options),
+    onExportPackageProgress: (callback) => {
+        ipcRenderer.removeAllListeners('export-package-progress');
+        ipcRenderer.on('export-package-progress', (event, data) => callback(data));
+    },
+    removeExportPackageProgressListener: () => {
+        ipcRenderer.removeAllListeners('export-package-progress');
+    },
     importDatabase: () => ipcRenderer.invoke('import-database'),
 
     // Collections & favorites per library

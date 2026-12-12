@@ -548,6 +548,22 @@
         </div>
     </div>
 
+    <!-- Export Library Modal (Full Package vs Database Only) -->
+    <div id="export-db-modal" class="modal-backdrop" style="display: none;">
+        <div class="modal-content" style="width: 440px;">
+            <div class="modal-header-row">
+                <h3 id="export-db-title">Export Library</h3>
+                <button onclick="closeExportDbModal()" class="icon-close-btn" title="Close">✕</button>
+            </div>
+            <p id="export-db-subtitle" style="margin: 0 0 14px; font-family: var(--font-mono); font-size: 0.68rem; color: var(--fg-muted); line-height: 1.5;"></p>
+            <div class="modal-buttons vertical-buttons" style="gap: 8px;">
+                <button onclick="runDatabaseExport('package')" class="primary-btn" title="Copies all images + library.vvdb into one self-contained portable folder">Full Package (DB + All Images)</button>
+                <button onclick="runDatabaseExport('db')" class="secondary-btn" title="Export portable .vvdb, .csv or .json without copying image files">Database Only (.vvdb / .csv / .json)</button>
+                <button onclick="closeExportDbModal()" class="secondary-btn" style="opacity: 0.72;">Cancel</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Custom Confirm Dialog -->
     <div id="confirm-modal" class="modal-backdrop" style="display: none;">
         <div class="modal-content confirm-modal">

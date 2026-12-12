@@ -1192,6 +1192,7 @@ function hasOpenModalOrOverlay() {
         'lightbox',
         'loading-overlay',
         'duplicates-modal',
+        'export-db-modal',
         'collection-modal',
         'library-modal',
         'library-selection-modal',
@@ -4840,6 +4841,7 @@ window.addEventListener('keydown', (e) => {
         hideContextMenu();
         if (lightboxEl.style.display !== 'none') { closeLightbox(); return; }
         if (document.getElementById('duplicates-modal').style.display !== 'none') { closeDuplicatesModal(); return; }
+        if (document.getElementById('export-db-modal')?.style.display !== 'none') { closeExportDbModal(); return; }
         if (document.getElementById('collection-modal').style.display !== 'none') { closeCollectionModal(); return; }
         if (document.getElementById('library-modal').style.display !== 'none') { cancelLibraryName(); return; }
         if (document.getElementById('start-popup').style.display !== 'none') { closeStartPopup(false); return; }
@@ -5043,7 +5045,9 @@ function renderLibrariesList() {
     }
 }
 
-async function exportLibraryDatabase(libraryId) {
+let pendingExportLibraryId = null;
+
+function exportLibraryDatabase(libraryId) {
     if (!isElectron || !window.electronAPI.exportDatabase) return;
     const lib = libraries.find(l => l.id === libraryId) || (currentLibrary && currentLibrary.id === libraryId ? currentLibrary : null);
     if (!lib) {
@@ -5051,21 +5055,105 @@ async function exportLibraryDatabase(libraryId) {
         return;
     }
 
+    pendingExportLibraryId = lib.id;
+    const modal = document.getElementById('export-db-modal');
+    const titleEl = document.getElementById('export-db-title');
+    const subEl = document.getElementById('export-db-subtitle');
+    if (titleEl) titleEl.textContent = `Export "${lib.name}"`;
+    if (subEl) {
+        const cnt = lib.imageCount || (currentLibrary && currentLibrary.id === lib.id ? images.length : 0);
+        subEl.textContent = `${cnt} items · Choose "Full Package" to copy DB + all media into one portable folder for USB or another PC.`;
+    }
+    if (modal) modal.style.display = 'flex';
+}
+
+function closeExportDbModal() {
+    pendingExportLibraryId = null;
+    const modal = document.getElementById('export-db-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+async function runDatabaseExport(mode) {
+    const libraryId = pendingExportLibraryId;
+    closeExportDbModal();
+    if (!libraryId || !isElectron) return;
+
+    const lib = libraries.find(l => l.id === libraryId) || (currentLibrary && currentLibrary.id === libraryId ? currentLibrary : null);
+    if (!lib) {
+        showToast('Library not found');
+        return;
+    }
+
+    const libraryMeta = {
+        id: lib.id,
+        name: lib.name,
+        path: lib.path,
+        recursive: Boolean(lib.recursive),
+        skipDuplicates: Boolean(lib.skipDuplicates)
+    };
+
     try {
         // Ensure latest in-memory coords & metadata are flushed if exporting active library
         if (currentLibrary && currentLibrary.id === lib.id && images.length > 0) {
             await saveData();
         }
-        const res = await window.electronAPI.exportDatabase({
-            libraryId: lib.id,
-            libraryMeta: {
-                id: lib.id,
-                name: lib.name,
-                path: lib.path,
-                recursive: Boolean(lib.recursive),
-                skipDuplicates: Boolean(lib.skipDuplicates)
+
+        if (mode === 'package') {
+            if (!window.electronAPI.exportLibraryPackage) return;
+            const startTime = Date.now();
+            const progressBar = document.getElementById('progress-bar');
+            const progressPercentage = document.getElementById('progress-percentage');
+            const statProcessed = document.getElementById('stat-processed');
+            const statTotal = document.getElementById('stat-total');
+            const statSpeed = document.getElementById('stat-speed');
+            const statEta = document.getElementById('stat-eta');
+
+            let overlayShown = false;
+            window.electronAPI.onExportPackageProgress(({ current, total, fileName }) => {
+                if (!overlayShown) {
+                    overlayShown = true;
+                    setLoading(true, false);
+                }
+                const pct = total > 0 ? Math.round((current / total) * 100) : 0;
+                updateStatus(`EXPORTING PACKAGE: ${pct}%`, fileName ? `Copying ${fileName}` : 'Copying media & packing database...');
+                if (progressBar) progressBar.style.width = `${pct}%`;
+                if (progressPercentage) progressPercentage.textContent = `${pct}%`;
+                if (statProcessed) statProcessed.textContent = String(current);
+                if (statTotal) statTotal.textContent = String(total);
+
+                const elapsed = Math.max(0.1, (Date.now() - startTime) / 1000);
+                const speed = current / elapsed;
+                const remaining = Math.max(0, total - current);
+                const eta = speed > 0 ? remaining / speed : 0;
+                if (statSpeed) statSpeed.textContent = `${speed.toFixed(0)}/s`;
+                if (statEta) {
+                    statEta.textContent = eta < 60
+                        ? `${Math.round(eta)}s`
+                        : `${Math.floor(eta / 60)}m ${Math.round(eta % 60)}s`;
+                }
+            });
+
+            let res;
+            try {
+                res = await window.electronAPI.exportLibraryPackage({ libraryId: lib.id, libraryMeta });
+            } finally {
+                window.electronAPI.removeExportPackageProgressListener();
+                if (overlayShown) setLoading(false);
             }
-        });
+
+            if (!res || res.cancelled) return;
+            if (!res.success) {
+                showToast(res.error || 'Package export failed', 3800);
+                return;
+            }
+            const sizeStr = formatBytes(res.bytes || 0);
+            const skipNote = res.skipped > 0 ? ` (${res.skipped} missing)` : '';
+            showToast(`Exported package: ${res.copied} files + DB (${sizeStr})${skipNote}`, 4500);
+            return;
+        }
+
+        // Database-only export (.vvdb / .csv / .json)
+        const res = await window.electronAPI.exportDatabase({ libraryId: lib.id, libraryMeta });
         if (!res || res.cancelled) return;
         if (!res.success) {
             showToast(res.error || 'Database export failed', 3500);
