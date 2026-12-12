@@ -3806,7 +3806,84 @@ async function sortBySimilarity(sourceList = null) {
     });
 
     displayImages(scored);
-    if (!is3D) centerMap();
+    zoomToSimilarityCenter();
+}
+
+function zoomToSimilarityCenter() {
+    if (!currentVisibleImages || currentVisibleImages.length === 0) return;
+    const ref = (similarityReferenceImage && currentVisibleImages.find(v => v.path === similarityReferenceImage.path))
+        || currentVisibleImages[0];
+    if (!ref) return;
+
+    smoothZoom = null;
+    inertiaX = 0; inertiaY = 0; inertiaRotX = 0; inertiaRotY = 0;
+
+    if (is3D) {
+        const zScale = renderer ? renderer.zScale : 1;
+        const targetRotX = -8;
+        const targetRotY = 12;
+        const rx = (targetRotX * Math.PI) / 180;
+        const ry = (targetRotY * Math.PI) / 180;
+        const tx = ref.x3 || 0;
+        const ty = ref.y3 || 0;
+        const tz = (ref.z3 || 0) * zScale;
+
+        const x1 = tx * Math.cos(ry) - tz * Math.sin(ry);
+        const z1 = tx * Math.sin(ry) + tz * Math.cos(ry);
+        const y1 = ty * Math.cos(rx) - z1 * Math.sin(rx);
+        const z2 = ty * Math.sin(rx) + z1 * Math.cos(rx);
+
+        // Frame the reference image + its closest 3D similarity neighborhood cleanly
+        const targetDepth = 860;
+        const targetCamZ = Math.max(320, Math.min(8500, targetDepth - z2));
+        const pScale = 1100 / Math.max(200, z2 + targetCamZ);
+        const toTX = -x1 * pScale;
+        const toTY = -y1 * pScale;
+
+        camAnim = {
+            elapsed: 0,
+            start: performance.now(),
+            duration: 720,
+            easeMode: 'smoother',
+            from: { transX, transY, camZ, rotX, rotY },
+            to: { transX: toTX, transY: toTY, camZ: targetCamZ, rotX: targetRotX, rotY: targetRotY }
+        };
+    } else {
+        const bounds = getVisibleCanvasBounds();
+        const cx = bounds.left + bounds.width / 2;
+        const cy = bounds.top + bounds.height / 2;
+
+        // Measure actual spiral cell spacing so top ~5x5–7x7 closest matches fill the viewport crisply
+        const second = currentVisibleImages.length > 1 ? currentVisibleImages[1] : null;
+        const measuredCell = second
+            ? Math.hypot((second.x || 0) - (ref.x || 0), (second.y || 0) - (ref.y || 0))
+            : 0;
+        const cellPx = Math.max(105, measuredCell || ((renderer ? renderer.imageSize2D : 84) * 1.38));
+        const visibleCells = Math.min(6.4, Math.max(3.2, Math.sqrt(Math.min(currentVisibleImages.length, 36))));
+        const minSide = Math.min(bounds.width, bounds.height);
+        const targetScale = Math.max(0.8, Math.min(2.1, (minSide * 0.86) / (visibleCells * cellPx)));
+
+        // Start centered slightly wider and glide calmly straight into the reference cluster
+        const startScale = Math.max(0.28, targetScale * 0.48);
+        const fromX = cx - (ref.x || 0) * startScale;
+        const fromY = cy - (ref.y || 0) * startScale;
+        const toX = cx - (ref.x || 0) * targetScale;
+        const toY = cy - (ref.y || 0) * targetScale;
+
+        pointX = fromX;
+        pointY = fromY;
+        scale = startScale;
+        updateTransform();
+
+        camAnim = {
+            elapsed: 0,
+            start: performance.now(),
+            duration: 680,
+            easeMode: 'smoother',
+            from: { pointX: fromX, pointY: fromY, scale: startScale },
+            to: { pointX: toX, pointY: toY, scale: targetScale }
+        };
+    }
 }
 
 function setVibeAnchorSlot(slot, img) {
@@ -4043,8 +4120,8 @@ function updateWordCloud() {
 function getVisibleCanvasBounds() {
     const rect = mainEl.getBoundingClientRect();
     const uiHidden = document.body.classList.contains('ui-hidden');
-    const leftPad = uiHidden ? 24 : 256 + 24;
-    const rightPad = uiHidden ? 24 : 276 + 24;
+    const leftPad = uiHidden ? 24 : 284 + 24;
+    const rightPad = uiHidden ? 24 : 284 + 24;
     const topPad = 48;
     const bottomPad = 64;
 
