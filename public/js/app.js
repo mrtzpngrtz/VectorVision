@@ -2114,9 +2114,17 @@ async function scanFolder() {
         const dbRes = await window.electronAPI.loadDatabase(currentLibrary.id);
         let dbData = {};
         if (Array.isArray(dbRes.data)) {
-            dbRes.data.forEach(item => { dbData[item.path] = item; });
+            dbRes.data.forEach(item => { if (item && item.path) dbData[item.path] = item; });
         } else if (dbRes.data) {
             dbData = dbRes.data;
+        }
+
+        // Case-insensitive normalized lookup so Windows drive-letter casing (C: vs c:) never causes cache misses
+        const normalizePathKey = (p) => String(p || '').replace(/\\/g, '/').toLowerCase();
+        const dbByNormPath = new Map();
+        for (const [k, v] of Object.entries(dbData)) {
+            if (!v) continue;
+            dbByNormPath.set(normalizePathKey(v.path || k), v);
         }
 
         updateStatus('FILESYSTEM_SCAN');
@@ -2125,11 +2133,12 @@ async function scanFolder() {
         if (data.error) throw new Error(data.error);
 
         images = data.images.map(img => {
-            const cached = dbData[img.path];
+            const cached = dbData[img.path] || dbByNormPath.get(normalizePathKey(img.path));
             if (cached) {
                 return {
                     ...img,
                     ...cached,
+                    path: img.path,
                     size: img.size,
                     created: img.created || cached.created
                 };
@@ -2147,18 +2156,39 @@ async function scanFolder() {
         }
 
         // Optional pre-scan perceptual dedup (skips smaller copies of identical content BEFORE ML analysis)
-        if (currentLibrary.skipDuplicates) {
+        if (currentLibrary.skipDuplicates && !currentLibrary.imported) {
             const skipped = await applyPreScanDeduplication(images);
             if (skipped > 0) {
                 showToast(`Scan dedup: skipped ${skipped} smaller copies (kept highest res)`, 3500);
             }
         }
 
+        const analyzedItems = images.filter(img => img.features && img.color);
         const toAnalyze = images.filter(img => !img.features || !img.color);
 
-        if (toAnalyze.length > 0) {
+        let skipAutoAnalyze = false;
+        if (toAnalyze.length > 0 && analyzedItems.length > 0) {
+            if (currentLibrary.imported) {
+                skipAutoAnalyze = true;
+            } else if (window.electronAPI.hasCachedModels) {
+                const mRes = await window.electronAPI.hasCachedModels().catch(() => ({ cached: true }));
+                if (!mRes || !mRes.cached) {
+                    skipAutoAnalyze = true;
+                }
+            }
+        }
+
+        if (toAnalyze.length > 0 && !skipAutoAnalyze) {
             await processImagesNative(toAnalyze, false);
         } else {
+            if (skipAutoAnalyze) {
+                // Keep only already-analyzed DB items so fresh installations open instantly with zero model download!
+                images = analyzedItems;
+                showToast(
+                    `Loaded ${analyzedItems.length} analyzed items · ${toAnalyze.length} unanalyzed skipped (click Sync to analyze)`,
+                    4200
+                );
+            }
             const hasCoords = images.some(img => img.x !== undefined);
             if (!hasCoords) {
                 await train2D();
@@ -4316,7 +4346,7 @@ function setDiscoveryStyle(style) {
             const idx = currentVisibleImages.findIndex(v => v.path === discoveryCurrentPath);
             if (idx >= 0) highlightNeighbors(idx, { fromDiscovery: true });
         } else {
-            clearHighlight();
+            clearHighlight(true);
             const cur = currentVisibleImages.find(v => v.path === discoveryCurrentPath);
             if (cur) updateDataOverlay(cur);
         }
@@ -4357,6 +4387,7 @@ function startDiscoveryMode() {
 
     // Pause continuous 3D spin so flight is clean and focused
     if (isAutoMoveEnabled) toggleAutoMove();
+    if (discoveryStyle !== 'scan' && isHighlighting) clearHighlight(true);
 
     isDiscoveryActive = true;
     clearFullscreenAutoDiscovery();

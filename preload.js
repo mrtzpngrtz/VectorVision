@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     analyzeImages: (imagePaths, forceReloadLabels = false) =>
         ipcRenderer.invoke('analyze-images', imagePaths, forceReloadLabels),
+    hasCachedModels: () => ipcRenderer.invoke('has-cached-models'),
     cancelAnalysis: () => ipcRenderer.invoke('cancel-analysis'),
     encodeTextQuery: (query) => ipcRenderer.invoke('encode-text-query', query),
 

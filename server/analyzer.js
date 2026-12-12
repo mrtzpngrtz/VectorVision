@@ -868,11 +868,16 @@ async function encodeTextQuery(query, eventSender = null) {
     return embedding;
 }
 
+function hasCachedModels() {
+    return fs.existsSync(VISION_MODEL_PATH) && fs.existsSync(DINO_MODEL_PATH);
+}
+
 module.exports = {
     loadModel,
     extractFeatures,
     extractFastFingerprint,
     reloadLabels,
     encodeTextQuery,
+    hasCachedModels,
     getHardwareProvider: () => hardwareProvider
 };

@@ -941,6 +941,10 @@ ipcMain.handle('get-fullscreen', async () => {
     return { isFullscreen: mainWindow ? mainWindow.isFullScreen() : false };
 });
 
+ipcMain.handle('has-cached-models', async () => {
+    return { cached: analyzer.hasCachedModels() };
+});
+
 // ============================================
 // DATABASE EXPORT (.vvdb / .csv / .json) & PORTABLE IMPORT (.vvdb)
 // ============================================
@@ -1006,7 +1010,11 @@ ipcMain.handle('export-database', async (event, options = {}) => {
     const destPath = saveRes.filePath;
     const ext = path.extname(destPath).toLowerCase();
     const rootPath = (libraryMeta && libraryMeta.path) ? libraryMeta.path : '';
-    const entries = Object.entries(db);
+    const rawEntries = Object.entries(db);
+    // Keep only analyzed items in portable .vvdb exports so failed/null ghosts never trigger model downloads on import
+    const entries = ext === '.vvdb'
+        ? rawEntries.filter(([, item]) => item && item.features && item.color)
+        : rawEntries;
 
     // Load collections if present
     let collectionsData = { favorites: [], collections: [] };
@@ -1205,7 +1213,11 @@ ipcMain.handle('export-library-package', async (event, options = {}) => {
     }
     const mediaDir = path.join(packageDir, 'media');
     const rootPath = (libraryMeta && libraryMeta.path) ? libraryMeta.path : '';
-    const entries = Object.entries(db);
+    // Only bundle properly analyzed items so importing on a fresh PC never triggers model downloads!
+    const entries = Object.entries(db).filter(([, item]) => item && item.features && item.color);
+    if (entries.length === 0) {
+        return { success: false, error: 'No analyzed items found in database' };
+    }
 
     // Load collections if present
     let collectionsData = { favorites: [], collections: [] };
@@ -1463,6 +1475,7 @@ ipcMain.handle('import-database', async () => {
             path: targetFolder,
             recursive: Boolean(headerObj.library && headerObj.library.recursive),
             skipDuplicates: Boolean(headerObj.library && headerObj.library.skipDuplicates),
+            imported: true,
             imageCount: itemCount,
             lastUpdated: Date.now()
         };

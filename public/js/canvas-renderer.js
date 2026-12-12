@@ -899,7 +899,9 @@ class CanvasRenderer {
 
             const effectiveDim = this._dimBlend * this.discoveryDim;
             const discoveryBgAlpha = effectiveDim > 0.004 ? Math.max(0.05, 1 - effectiveDim) : 1;
-            const scanBgAlpha = this._scanDimBlend > 0.004 ? Math.max(0.12, 1 - this._scanDimBlend * 0.86) : 1;
+            const scanBgAlpha = (this._scanDimBlend > 0.004 && this.discoveryDim > 0.004)
+                ? Math.max(0.05, 1 - this._scanDimBlend * this.discoveryDim)
+                : 1;
             const bgAlpha = Math.min(discoveryBgAlpha, scanBgAlpha);
             const dofBlend = (!hasActiveHighlight && this.dofIntensity > 0 && this._dimBlend > 0.02)
                 ? Math.min(1, this.dofIntensity * this._dimBlend)
@@ -1788,12 +1790,12 @@ class CanvasRenderer {
         const isShiftHighlightOrigin = this.highlightOriginIndex === index && this._highlightBlend > 0.02;
 
         let opacity = 1;
-        // Silky dual-layer scan highlight opacity (zero hard flashing when moving across nodes!)
-        if (this._scanDimBlend > 0.004 && !isHovered) {
+        // Silky dual-layer scan highlight opacity — respects the user's DIM BG setting (0% = no dimming!)
+        if (this._scanDimBlend > 0.004 && this.discoveryDim > 0.004 && !isHovered && !isDiscoveryHero) {
             const litCurr = this._highlightSet.has(index) ? this._highlightBlend : 0;
             const litPrev = this._prevHighlightSet.has(index) ? this._prevHighlightBlend : 0;
             const scanLit = Math.min(1, litCurr + litPrev);
-            const scanBgAlpha = Math.max(0.12, 1 - this._scanDimBlend * 0.86);
+            const scanBgAlpha = Math.max(0.05, 1 - this._scanDimBlend * this.discoveryDim);
             const scanAlpha = scanBgAlpha + (1 - scanBgAlpha) * scanLit;
             opacity = Math.min(opacity, scanAlpha);
         } else if (item._renderOpacity !== undefined) {
