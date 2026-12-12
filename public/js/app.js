@@ -1152,9 +1152,14 @@ function toggleSidebarSection(id) {
 }
 
 function setUiHidden(hidden) {
-    document.body.classList.toggle('ui-hidden', Boolean(hidden));
+    const isHidden = Boolean(hidden);
+    document.body.classList.toggle('ui-hidden', isHidden);
     const btn = document.getElementById('sidebar-hide-btn');
-    if (btn) btn.textContent = hidden ? 'Show UI' : 'Hide UI';
+    if (btn) btn.textContent = isHidden ? 'Show UI' : 'Hide UI';
+    if (isFullscreen) {
+        if (!isHidden) clearFullscreenTimers();
+        else scheduleFullscreenIdle();
+    }
 }
 
 function toggleUI() {
@@ -1174,15 +1179,78 @@ async function toggleFullscreenMode() {
     }
 }
 
+let fsIdleTimer = null;
+let fsPeekHideTimer = null;
+
+function clearFullscreenTimers() {
+    if (fsIdleTimer) { clearTimeout(fsIdleTimer); fsIdleTimer = null; }
+    if (fsPeekHideTimer) { clearTimeout(fsPeekHideTimer); fsPeekHideTimer = null; }
+    document.body.classList.remove('fs-hud-peek', 'fs-cursor-hidden');
+}
+
+function scheduleFullscreenIdle() {
+    if (fsIdleTimer) clearTimeout(fsIdleTimer);
+    if (!isFullscreen || !document.body.classList.contains('ui-hidden')) {
+        document.body.classList.remove('fs-cursor-hidden');
+        return;
+    }
+    fsIdleTimer = setTimeout(() => {
+        if (isFullscreen && document.body.classList.contains('ui-hidden') && !isDragging && !document.body.classList.contains('fs-hud-peek')) {
+            document.body.classList.add('fs-cursor-hidden');
+        }
+    }, 2000);
+}
+
+function initFullscreenExperience() {
+    if (window.__vvFsBound) return;
+    window.__vvFsBound = true;
+
+    window.addEventListener('mousemove', (e) => {
+        if (!isFullscreen || !document.body.classList.contains('ui-hidden')) return;
+        document.body.classList.remove('fs-cursor-hidden');
+
+        const nearBottom = e.clientY >= window.innerHeight - 92;
+        const overHud = Boolean(e.target && e.target.closest && e.target.closest('#canvas-hud, #floating-show-ui'));
+
+        if (nearBottom || overHud) {
+            if (fsPeekHideTimer) { clearTimeout(fsPeekHideTimer); fsPeekHideTimer = null; }
+            document.body.classList.add('fs-hud-peek');
+        } else if (document.body.classList.contains('fs-hud-peek')) {
+            if (!fsPeekHideTimer) {
+                fsPeekHideTimer = setTimeout(() => {
+                    fsPeekHideTimer = null;
+                    document.body.classList.remove('fs-hud-peek');
+                    scheduleFullscreenIdle();
+                }, 650);
+            }
+        }
+
+        if (!nearBottom && !overHud) {
+            scheduleFullscreenIdle();
+        }
+    }, { passive: true });
+
+    document.addEventListener('fullscreenchange', () => {
+        if (!isElectron) {
+            syncFullscreenUi(Boolean(document.fullscreenElement));
+        }
+    });
+}
+
 function syncFullscreenUi(active) {
     const prev = isFullscreen;
     isFullscreen = Boolean(active);
+    document.body.classList.toggle('fullscreen-mode', isFullscreen);
 
-    // Automatically hide UI when entering fullscreen and restore previous state on exit
+    // Automatically hide all UI chrome when entering fullscreen and restore previous state on exit
     if (isFullscreen && !prev) {
         uiHiddenBeforeFullscreen = document.body.classList.contains('ui-hidden');
         setUiHidden(true);
+        document.body.classList.remove('fs-hud-peek', 'fs-cursor-hidden');
+        scheduleFullscreenIdle();
+        showToast('Fullscreen · ESC / F11 to exit', 2000);
     } else if (!isFullscreen && prev) {
+        clearFullscreenTimers();
         if (uiHiddenBeforeFullscreen !== null) {
             setUiHidden(uiHiddenBeforeFullscreen);
             uiHiddenBeforeFullscreen = null;
@@ -1192,10 +1260,20 @@ function syncFullscreenUi(active) {
     const sideBtn = document.getElementById('fullscreen-toggle-btn');
     const hudBtn = document.getElementById('hud-fullscreen-btn');
     if (sideBtn) {
-        sideBtn.textContent = isFullscreen ? 'Exit Full' : 'Fullscreen';
+        sideBtn.textContent = isFullscreen ? 'Exit Fullscreen' : 'Fullscreen';
         sideBtn.classList.toggle('active', isFullscreen);
     }
-    if (hudBtn) hudBtn.classList.toggle('active', isFullscreen);
+    if (hudBtn) {
+        hudBtn.classList.toggle('active', isFullscreen);
+        hudBtn.textContent = isFullscreen ? '✕' : '⛶';
+        hudBtn.title = isFullscreen ? 'Exit Fullscreen [ESC / F11]' : 'Fullscreen [F11]';
+    }
+
+    // Re-sync HiDPI canvas cleanly to new monitor bounds
+    if (renderer) {
+        requestAnimationFrame(() => renderer.handleResize());
+        setTimeout(() => renderer.handleResize(), 140);
+    }
 }
 
 let dataOverlayHideTimer = null;
@@ -4702,6 +4780,7 @@ window.addEventListener('keydown', (e) => {
         const selModal = document.getElementById('library-selection-modal');
         if (selModal && selModal.style.display !== 'none' && currentLibrary) { closeLibrarySelection(); return; }
         if (isTyping) { document.activeElement.blur(); return; }
+        if (isFullscreen) { toggleFullscreenMode(); return; }
         if (isDiscoveryActive) { stopDiscoveryMode(); return; }
         if (selectedPaths.size > 0) { clearMultiSelection(); return; }
         if (isHighlighting) { clearHighlight(); return; }
@@ -5333,8 +5412,14 @@ function closeStartPopup(openSelectionIfEmpty = true) {
     initOverlayWindowInteraction();
     syncDataOverlayUi();
     updateDiscoveryUi();
+    initFullscreenExperience();
     if (isElectron && window.electronAPI.onFullscreenChanged) {
         window.electronAPI.onFullscreenChanged(({ isFullscreen: active }) => syncFullscreenUi(active));
+    }
+    if (isElectron && window.electronAPI.getFullscreen) {
+        window.electronAPI.getFullscreen().then((res) => {
+            if (res && res.isFullscreen) syncFullscreenUi(true);
+        }).catch(() => {});
     }
 
     const dupSlider = document.getElementById('dup-threshold-slider');

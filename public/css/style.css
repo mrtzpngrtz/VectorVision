@@ -888,6 +888,60 @@ body.ui-hidden #floating-show-ui {
     transform: translateY(0);
 }
 
+/* ============================================
+   CINEMA / EXHIBITION FULLSCREEN MODE
+   ============================================ */
+
+body.fullscreen-mode.ui-hidden #canvas-hud {
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, 14px);
+    transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.fullscreen-mode.ui-hidden #hud-telemetry {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-10px);
+    transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+                right 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+body.fullscreen-mode.ui-hidden #floating-show-ui {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(14px);
+    transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+                background 0.15s;
+}
+
+/* Reveal minimal controls gently when mouse approaches bottom edge in fullscreen */
+body.fullscreen-mode.ui-hidden.fs-hud-peek #canvas-hud {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate(-50%, 0);
+}
+
+body.fullscreen-mode.ui-hidden.fs-hud-peek #floating-show-ui {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+}
+
+body.fullscreen-mode.ui-hidden.fs-hud-peek #hud-telemetry {
+    opacity: 0.72;
+    transform: translateY(0);
+}
+
+/* Auto-hide mouse cursor during fullscreen inactivity */
+body.fullscreen-mode.ui-hidden.fs-cursor-hidden #main,
+body.fullscreen-mode.ui-hidden.fs-cursor-hidden #render-canvas {
+    cursor: none !important;
+}
+
 /* Signature Oversized Active Tag Display */
 #active-tag-display {
     position: absolute;

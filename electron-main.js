@@ -413,6 +413,8 @@ function createWindow() {
             nodeIntegration: false
         },
         backgroundColor: '#050505',
+        autoHideMenuBar: true,
+        fullscreenable: true,
         title: 'VectorVision'
     });
 
@@ -426,7 +428,7 @@ function createWindow() {
         if (input.type !== 'keyDown') return;
         if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
             mainWindow.webContents.toggleDevTools();
-        } else if (input.key === 'F11') {
+        } else if (input.key === 'F11' || (input.alt && input.key === 'Enter')) {
             event.preventDefault();
             mainWindow.setFullScreen(!mainWindow.isFullScreen());
         }
