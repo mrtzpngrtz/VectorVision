@@ -1158,7 +1158,10 @@ function setUiHidden(hidden) {
     if (btn) btn.textContent = isHidden ? 'Show UI' : 'Hide UI';
     if (isFullscreen) {
         if (!isHidden) clearFullscreenTimers();
-        else scheduleFullscreenIdle();
+        else {
+            scheduleFullscreenIdle();
+            scheduleFullscreenAutoDiscovery();
+        }
     }
 }
 
@@ -1181,10 +1184,58 @@ async function toggleFullscreenMode() {
 
 let fsIdleTimer = null;
 let fsPeekHideTimer = null;
+let fsAutoDiscoveryTimer = null;
+const FS_AUTO_DISCOVERY_MS = 10000;
+
+function hasOpenModalOrOverlay() {
+    const ids = [
+        'lightbox',
+        'loading-overlay',
+        'duplicates-modal',
+        'collection-modal',
+        'library-modal',
+        'library-selection-modal',
+        'start-popup'
+    ];
+    for (let i = 0; i < ids.length; i++) {
+        const el = document.getElementById(ids[i]);
+        if (el && el.style.display && el.style.display !== 'none') return true;
+    }
+    const activeTag = document.activeElement?.tagName;
+    if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return true;
+    return false;
+}
+
+function clearFullscreenAutoDiscovery() {
+    if (fsAutoDiscoveryTimer) {
+        clearTimeout(fsAutoDiscoveryTimer);
+        fsAutoDiscoveryTimer = null;
+    }
+}
+
+function scheduleFullscreenAutoDiscovery() {
+    clearFullscreenAutoDiscovery();
+    if (!isFullscreen || isDiscoveryActive) return;
+    fsAutoDiscoveryTimer = setTimeout(() => {
+        fsAutoDiscoveryTimer = null;
+        if (
+            isFullscreen &&
+            !isDiscoveryActive &&
+            !isDragging &&
+            !isMarqueeDragging &&
+            !isAnalyzing &&
+            !hasOpenModalOrOverlay() &&
+            currentVisibleImages.length >= 2
+        ) {
+            startDiscoveryMode();
+        }
+    }, FS_AUTO_DISCOVERY_MS);
+}
 
 function clearFullscreenTimers() {
     if (fsIdleTimer) { clearTimeout(fsIdleTimer); fsIdleTimer = null; }
     if (fsPeekHideTimer) { clearTimeout(fsPeekHideTimer); fsPeekHideTimer = null; }
+    clearFullscreenAutoDiscovery();
     document.body.classList.remove('fs-hud-peek', 'fs-cursor-hidden');
 }
 
@@ -1205,8 +1256,16 @@ function initFullscreenExperience() {
     if (window.__vvFsBound) return;
     window.__vvFsBound = true;
 
+    const resetFsActivity = () => {
+        if (!isFullscreen) return;
+        scheduleFullscreenAutoDiscovery();
+    };
+
     window.addEventListener('mousemove', (e) => {
-        if (!isFullscreen || !document.body.classList.contains('ui-hidden')) return;
+        if (!isFullscreen) return;
+        scheduleFullscreenAutoDiscovery();
+
+        if (!document.body.classList.contains('ui-hidden')) return;
         document.body.classList.remove('fs-cursor-hidden');
 
         const nearBottom = e.clientY >= window.innerHeight - 92;
@@ -1230,6 +1289,10 @@ function initFullscreenExperience() {
         }
     }, { passive: true });
 
+    window.addEventListener('mousedown', resetFsActivity, { passive: true });
+    window.addEventListener('wheel', resetFsActivity, { passive: true });
+    window.addEventListener('keydown', resetFsActivity, { passive: true });
+
     document.addEventListener('fullscreenchange', () => {
         if (!isElectron) {
             syncFullscreenUi(Boolean(document.fullscreenElement));
@@ -1248,6 +1311,7 @@ function syncFullscreenUi(active) {
         setUiHidden(true);
         document.body.classList.remove('fs-hud-peek', 'fs-cursor-hidden');
         scheduleFullscreenIdle();
+        scheduleFullscreenAutoDiscovery();
         showToast('Fullscreen · ESC / F11 to exit', 2000);
     } else if (!isFullscreen && prev) {
         clearFullscreenTimers();
@@ -4193,6 +4257,7 @@ function startDiscoveryMode() {
     if (isAutoMoveEnabled) toggleAutoMove();
 
     isDiscoveryActive = true;
+    clearFullscreenAutoDiscovery();
     discoveryVisited = [];
     discoveryTrail = [];
     discoveryContextText = 'Starting semantic context flight...';
@@ -4229,6 +4294,7 @@ function stopDiscoveryMode(silent = false) {
     }
     if (isHighlighting) clearHighlight();
     updateDiscoveryUi();
+    if (isFullscreen) scheduleFullscreenAutoDiscovery();
     if (!silent) showToast('Discovery Mode stopped');
 }
 
