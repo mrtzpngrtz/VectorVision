@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>VectorVision</title>
     <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/style.css?v=4">
+    <link rel="stylesheet" href="css/style.css?v=5">
 </head>
 <body>
     <div id="app">
@@ -53,6 +53,7 @@
                                 <button onclick="setSorting('color')" id="sort-color" class="radio-btn">Color</button>
                                 <button onclick="setSorting('lightness')" id="sort-lightness" class="radio-btn">Lightness</button>
                                 <button onclick="setSorting('grid')" id="sort-grid" class="radio-btn">Date Grid</button>
+                                <button onclick="setSorting('moodboard')" id="sort-moodboard" class="radio-btn full-span" title="Curate & arrange an editorial Moodboard with Max Images">Moodboard</button>
                             </div>
 
                             <div id="semantic-layout-control" class="control-inline control-seg">
@@ -65,6 +66,53 @@
 
                             <button onclick="openDuplicatesModal()" class="secondary-btn compact" style="width:100%;" title="Find near-duplicate images using DINOv2">Find Near-Duplicates</button>
 
+                            <div id="moodboard-info" class="mode-info-card" style="display:none;">
+                                <div class="micro-label">SOURCE</div>
+                                <div class="radio-group-grid tri-grid">
+                                    <button onclick="setMoodboardSource('similar')" id="mb-src-similar" class="radio-btn active" title="Top matches similar to anchor image">Similar</button>
+                                    <button onclick="setMoodboardSource('vibe')" id="mb-src-vibe" class="radio-btn" title="Even steps along Vibe A → B">Vibe</button>
+                                    <button onclick="setMoodboardSource('color')" id="mb-src-color" class="radio-btn" title="Closest chromatic palette matches">Color</button>
+                                    <button onclick="setMoodboardSource('best')" id="mb-src-best" class="radio-btn" title="Top aesthetic scores">Best</button>
+                                    <button onclick="setMoodboardSource('prompt')" id="mb-src-prompt" class="radio-btn" title="Matches from Search / AI Prompt">Prompt</button>
+                                    <button onclick="setMoodboardSource('mix')" id="mb-src-mix" class="radio-btn" title="Visually diverse mix across current view">Mix</button>
+                                </div>
+
+                                <div class="mode-info-row">
+                                    <span class="micro-label">LAYOUT</span>
+                                    <div class="segmented-control mini">
+                                        <button onclick="setMoodboardLayout('masonry')" id="mb-lay-masonry" class="seg-btn active" title="Editorial aspect-ratio masonry">Masonry</button>
+                                        <button onclick="setMoodboardLayout('hero')" id="mb-lay-hero" class="seg-btn" title="Large hero anchor + masonry companions">Hero</button>
+                                        <button onclick="setMoodboardLayout('grid')" id="mb-lay-grid" class="seg-btn" title="Tight Swiss contact-sheet grid">Grid</button>
+                                    </div>
+                                </div>
+
+                                <div id="mb-engine-row" class="mode-info-row">
+                                    <span class="micro-label">ENGINE</span>
+                                    <div class="segmented-control mini">
+                                        <button onclick="setSimilarityEngine('hybrid')" id="mb-engine-hybrid" class="seg-btn active">Hybrid</button>
+                                        <button onclick="setSimilarityEngine('semantic')" id="mb-engine-semantic" class="seg-btn">Concept</button>
+                                        <button onclick="setSimilarityEngine('visual')" id="mb-engine-visual" class="seg-btn">Visual</button>
+                                    </div>
+                                </div>
+
+                                <div class="mode-info-slider" title="Maximum number of curated images on the Moodboard">
+                                    <span class="micro-label">MAX</span>
+                                    <input type="range" id="mb-max-slider" min="6" max="120" step="2" value="24">
+                                    <span id="mb-max-value" class="mono-val">24</span>
+                                </div>
+
+                                <div id="mb-anchor-name" class="mode-info-text">Right-click any image → Build Moodboard</div>
+
+                                <div class="btn-row">
+                                    <button id="mb-diverse-btn" onclick="toggleMoodboardDiversity()" class="secondary-btn compact active" title="Skip near-identical copies on the board">Unique: ON</button>
+                                    <button onclick="remixMoodboard()" class="secondary-btn compact" title="Generate a fresh curated variation">Remix</button>
+                                </div>
+                                <div class="btn-row">
+                                    <button onclick="saveMoodboardAsCollection()" class="primary-btn compact" title="Save this Moodboard as a Collection">Save Board</button>
+                                    <button onclick="exportMoodboardPng()" class="secondary-btn compact" title="Export Moodboard as high-res PNG">Export PNG</button>
+                                </div>
+                            </div>
+
                             <div id="similarity-info" class="mode-info-card" style="display:none;">
                                 <div class="mode-info-row">
                                     <span class="micro-label">ENGINE</span>
@@ -74,14 +122,25 @@
                                         <button onclick="setSimilarityEngine('visual')" id="sim-engine-visual" class="seg-btn" title="DINOv2 visual texture & style">Visual</button>
                                     </div>
                                 </div>
+                                <div class="mode-info-slider" title="Limit max similar images shown (0 = All)">
+                                    <span class="micro-label">MAX</span>
+                                    <input type="range" id="sim-max-slider" min="0" max="200" step="4" value="0">
+                                    <span id="sim-max-value" class="mono-val">All</span>
+                                </div>
                                 <div id="similarity-ref-name" class="mode-info-text">Right-click an image to set reference</div>
-                                <button onclick="clearSimilarityReference()" class="secondary-btn compact" style="width:100%;">Clear Reference</button>
+                                <div class="btn-row">
+                                    <button onclick="openCurrentAsMoodboard('similar')" class="primary-btn compact" title="Arrange top matches as an editorial Moodboard">Moodboard</button>
+                                    <button onclick="clearSimilarityReference()" class="secondary-btn compact">Clear</button>
+                                </div>
                             </div>
 
                             <div id="vibe-info" class="mode-info-card" style="display:none;">
                                 <div id="vibe-anchor-start" class="mode-info-text">A: None (Right-click → Vibe A)</div>
                                 <div id="vibe-anchor-end" class="mode-info-text">B: None (Right-click → Vibe B)</div>
-                                <button onclick="clearVibeAnchors()" class="secondary-btn compact" style="width:100%; margin-top: 4px;">Clear Anchors</button>
+                                <div class="btn-row" style="margin-top: 2px;">
+                                    <button onclick="openCurrentAsMoodboard('vibe')" class="primary-btn compact" title="Sample this Vibe gradient into an editorial Moodboard">Moodboard</button>
+                                    <button onclick="clearVibeAnchors()" class="secondary-btn compact">Clear</button>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -432,6 +491,7 @@
                         <button onclick="inspectorAction('vibe-a')" class="action-chip" title="Set Vibe Start Anchor">Vibe A</button>
                         <button onclick="inspectorAction('vibe-b')" class="action-chip" title="Set Vibe End Anchor">Vibe B</button>
                         <button onclick="inspectorAction('folder')" class="action-chip" title="Reveal in file explorer">Folder</button>
+                        <button onclick="inspectorAction('moodboard')" class="action-chip full-span" title="Curate an editorial Moodboard anchored on this image">+ Build Moodboard</button>
                     </div>
                 </div>
 
@@ -465,7 +525,8 @@
         <button onclick="contextMenuAction('favorite')">Toggle Favorite <span class="kbd">★</span></button>
         <button onclick="contextMenuAction('add-collection')">Add to Collection…</button>
         <div class="context-sep"></div>
-        <button onclick="contextMenuAction('similar')">Find Similar (Solar Sort)</button>
+        <button onclick="contextMenuAction('similar')">Find Similar (Grid)</button>
+        <button onclick="contextMenuAction('moodboard')">Build Moodboard…</button>
         <button onclick="contextMenuAction('vibe-a')">Set Vibe Start [A]</button>
         <button onclick="contextMenuAction('vibe-b')">Set Vibe End [B]</button>
         <div class="context-sep"></div>

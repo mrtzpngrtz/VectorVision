@@ -418,6 +418,23 @@ body.ui-hidden #sidebar-right {
     gap: 8px;
 }
 
+.radio-group-grid.tri-grid {
+    grid-template-columns: repeat(3, 1fr);
+}
+
+.radio-group-grid .radio-btn.full-span,
+.inspector-action-grid .action-chip.full-span {
+    grid-column: 1 / -1;
+}
+
+.mode-info-slider {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr) 36px;
+    align-items: center;
+    gap: 8px;
+    min-height: 26px;
+}
+
 .mode-info-row {
     display: grid;
     grid-template-columns: 56px minmax(0, 1fr);

@@ -268,8 +268,16 @@ class CanvasRenderer {
         this.maxCacheSize = Math.min(Math.max(1200, this.items.length + 200), 5000);
 
         this._itemIndexByKey.clear();
+        this._hasCustomBoardSizes = false;
+        this._maxBoardHalf = 0;
         for (let i = 0; i < this.items.length; i++) {
-            this._itemIndexByKey.set(this.getTextureKey(this.items[i], i), i);
+            const it = this.items[i];
+            this._itemIndexByKey.set(this.getTextureKey(it, i), i);
+            if (it && it._boardW > 0 && it._boardH > 0) {
+                this._hasCustomBoardSizes = true;
+                const h = Math.max(it._boardW, it._boardH) * 0.5;
+                if (h > this._maxBoardHalf) this._maxBoardHalf = h;
+            }
         }
 
         this._rebuildSpatialGrid();
@@ -305,7 +313,7 @@ class CanvasRenderer {
         this.worldCacheBounds = null;
         this._bakeCursor = 0;
 
-        if (this.is3D || this.items.length < 120) return;
+        if (this.is3D || this.items.length < 120 || this._hasCustomBoardSizes) return;
 
         let minX = Infinity, maxX = -Infinity;
         let minY = Infinity, maxY = -Infinity;
@@ -607,7 +615,7 @@ class CanvasRenderer {
         const img = new Image();
         img.decoding = 'async';
         img.onload = () => {
-            if (this.heroCache.size >= 8) {
+            if (this.heroCache.size >= 28) {
                 const oldest = this.heroCache.keys().next().value;
                 this.heroCache.delete(oldest);
             }
@@ -1052,7 +1060,7 @@ class CanvasRenderer {
 
     _queryVisible2D(cam, size) {
         const margin = this.cullingMargin;
-        const half = size / 2;
+        const half = Math.max(size / 2, (this._maxBoardHalf || 0) * cam.scale);
         const worldMinX = (-margin - half - cam.x) / cam.scale;
         const worldMaxX = (this.displayWidth + margin + half - cam.x) / cam.scale;
         const worldMinY = (-margin - half - cam.y) / cam.scale;
@@ -1834,24 +1842,55 @@ class CanvasRenderer {
             opacity *= isDiscoveryHero ? (fogAlpha + (1 - fogAlpha) * heroWeight) : fogAlpha;
         }
 
+        const hasCustomBox = !this.is3D && item._boardW > 0 && item._boardH > 0;
+        let drawW = hasCustomBox ? (item._boardW * this.camera.scale) : size;
+        let drawH = hasCustomBox ? (item._boardH * this.camera.scale) : size;
+        if (hasCustomBox) {
+            size = Math.max(drawW, drawH);
+        }
+
         const minVp = Math.min(this.displayWidth || 900, this.displayHeight || 700);
         if (isDiscoveryHero) {
             // Generous, commanding focus size with silky smooth scaling from base size -> full hero
             const maxHeroPx = Math.min(minVp * 0.64, 640);
             const targetHeroPx = this.is3D
                 ? Math.min(maxHeroPx, Math.max(size * 2.35, minVp * 0.48))
-                : Math.min(maxHeroPx, Math.max(size * 2.4, Math.min(minVp * 0.56, 500), 250));
-            size = size + (targetHeroPx - size) * heroWeight;
+                : Math.min(maxHeroPx, Math.max(size * (hasCustomBox ? 1.38 : 2.4), Math.min(minVp * 0.56, 500), 250));
+            const newSize = size + (targetHeroPx - size) * heroWeight;
+            if (hasCustomBox && size > 0) {
+                const ratio = newSize / size;
+                drawW *= ratio;
+                drawH *= ratio;
+            }
+            size = newSize;
             if (isHovered) opacity = 1;
         } else if (isShiftHighlightOrigin) {
             // Prominent enlarged center anchor for Find Similar, Shift+Hover & Link Scan!
             const maxScanPx = Math.min(minVp * 0.52, 500);
-            const targetScanPx = Math.min(maxScanPx, Math.max(size * 2.45, Math.min(minVp * 0.4, 340), 220));
-            size = size + (targetScanPx - size) * this._highlightBlend;
+            const targetScanPx = Math.min(maxScanPx, Math.max(size * (hasCustomBox ? 1.28 : 2.45), Math.min(minVp * 0.4, 340), 220));
+            const newSize = size + (targetScanPx - size) * this._highlightBlend;
+            if (hasCustomBox && size > 0) {
+                const ratio = newSize / size;
+                drawW *= ratio;
+                drawH *= ratio;
+            }
+            size = newSize;
             opacity = 1;
         } else if (isHovered) {
-            size = Math.max(size * this._hoverScale, 72);
+            if (hasCustomBox) {
+                const lift = 1 + (this._hoverScale - 1) * 0.14;
+                drawW *= lift;
+                drawH *= lift;
+                size = Math.max(drawW, drawH);
+            } else {
+                size = Math.max(size * this._hoverScale, 72);
+            }
             opacity = 1;
+        }
+
+        if (!hasCustomBox) {
+            drawW = size;
+            drawH = size;
         }
 
         // Compute zero-cost pre-blurred Depth of Field tier (0 = sharp, 1 = soft blur, 2 = deep bokeh)
@@ -1874,12 +1913,15 @@ class CanvasRenderer {
         const isVideoFile = ext.endsWith('.mp4') || ext.endsWith('.webm');
         const isGifFile = ext.endsWith('.gif');
 
-        let drawW = size;
-        let drawH = size;
+        // Preload crisp full-res texture for large editorial Moodboard Hero tiles
+        if (hasCustomBox && size >= 240 && item.path && !this.heroCache.has(item.path)) {
+            this._preloadFullResHero(item.path);
+        }
 
-        // Use full-res hero cache for large Discovery focus or Shift+Hover; pre-blurred atlas for DOF; 64px atlas for small tiles
-        const fullResHero = (heroWeight > 0.2 || isShiftHighlightOrigin) && item.path ? this.heroCache.get(item.path) : null;
-        const useAtlas = !fullResHero && this.microAtlas.has(textureKey) && (dofTier > 0 || (!isHovered && !isDiscoveryHero && size <= 76));
+        // Use full-res hero cache for large Discovery focus, Shift+Hover, or large Moodboard tiles; pre-blurred atlas for DOF; 64px atlas for small tiles
+        const wantFullRes = heroWeight > 0.2 || isShiftHighlightOrigin || (hasCustomBox && size >= 210);
+        const fullResHero = wantFullRes && item.path ? this.heroCache.get(item.path) : null;
+        const useAtlas = !fullResHero && this.microAtlas.has(textureKey) && (dofTier > 0 || (!isHovered && !isDiscoveryHero && !hasCustomBox && size <= 76));
         const texture = fullResHero || (useAtlas ? null : this.textureCache.get(textureKey));
         const slot = useAtlas ? this.microAtlas.get(textureKey) : null;
 
@@ -1926,7 +1968,7 @@ class CanvasRenderer {
             const iw = texture.naturalWidth || texture.width || 1;
             const ih = texture.naturalHeight || texture.height || 1;
 
-            if (this.cropMode === 'contain') {
+            if (!hasCustomBox && this.cropMode === 'contain') {
                 if (iw > ih) drawH = size * (ih / iw);
                 else if (ih > iw) drawW = size * (iw / ih);
             }
@@ -1945,7 +1987,20 @@ class CanvasRenderer {
             const left = screenX - drawW / 2;
             const top = screenY - drawH / 2;
 
-            if (this.cropMode === 'cover' && iw !== ih) {
+            if (hasCustomBox) {
+                // Clean aspect-matched editorial cover fit inside the moodboard frame
+                const targetAspect = drawW / Math.max(1, drawH);
+                const imgAspect = iw / Math.max(1, ih);
+                let sx = 0, sy = 0, sw = iw, sh = ih;
+                if (imgAspect > targetAspect * 1.01) {
+                    sw = ih * targetAspect;
+                    sx = (iw - sw) / 2;
+                } else if (imgAspect < targetAspect * 0.99) {
+                    sh = iw / targetAspect;
+                    sy = (ih - sh) / 2;
+                }
+                ctx.drawImage(texture, sx, sy, sw, sh, left, top, drawW, drawH);
+            } else if (this.cropMode === 'cover' && iw !== ih) {
                 const minSide = Math.min(iw, ih);
                 const sx = (iw - minSide) / 2;
                 const sy = (ih - minSide) / 2;
@@ -1960,8 +2015,8 @@ class CanvasRenderer {
                 this.drawMediaBadge(left, top, drawW, drawH, isVideoFile ? 'VID' : 'GIF', opacity);
             }
         } else {
-            const left = screenX - size / 2;
-            const top = screenY - size / 2;
+            const left = screenX - drawW / 2;
+            const top = screenY - drawH / 2;
             if (opacity !== 1) ctx.globalAlpha = opacity;
 
             if (item.color && Array.isArray(item.color)) {
@@ -1969,7 +2024,7 @@ class CanvasRenderer {
             } else {
                 ctx.fillStyle = '#141414';
             }
-            ctx.fillRect(left, top, size, size);
+            ctx.fillRect(left, top, drawW, drawH);
 
             if (isVideoFile && this.failedTextures.has(textureKey)) {
                 ctx.strokeStyle = '#333333';
@@ -2103,12 +2158,13 @@ class CanvasRenderer {
             const cam = this.camera;
             const worldX = (screenX - cam.x) / cam.scale;
             const worldY = (screenY - cam.y) / cam.scale;
-            const halfWorld = Math.max(this.imageSize2D / 2, 6 / cam.scale);
+            const defaultHalf = Math.max(this.imageSize2D / 2, 6 / cam.scale);
+            const searchHalf = Math.max(defaultHalf, this._maxBoardHalf || 0);
             const cell = this._spatialCellSize;
-            const minCX = Math.floor((worldX - halfWorld) / cell);
-            const maxCX = Math.floor((worldX + halfWorld) / cell);
-            const minCY = Math.floor((worldY - halfWorld) / cell);
-            const maxCY = Math.floor((worldY + halfWorld) / cell);
+            const minCX = Math.floor((worldX - searchHalf) / cell);
+            const maxCX = Math.floor((worldX + searchHalf) / cell);
+            const minCY = Math.floor((worldY - searchHalf) / cell);
+            const maxCY = Math.floor((worldY + searchHalf) / cell);
 
             let best = null;
             let bestDistSq = Infinity;
@@ -2119,9 +2175,11 @@ class CanvasRenderer {
                     for (let k = bucket.length - 1; k >= 0; k--) {
                         const idx = bucket[k];
                         const item = this.items[idx];
+                        const hw = item._boardW > 0 ? Math.max(item._boardW / 2, 6 / cam.scale) : defaultHalf;
+                        const hh = item._boardH > 0 ? Math.max(item._boardH / 2, 6 / cam.scale) : defaultHalf;
                         const dx = worldX - (item.x || 0);
                         const dy = worldY - (item.y || 0);
-                        if (Math.abs(dx) <= halfWorld && Math.abs(dy) <= halfWorld) {
+                        if (Math.abs(dx) <= hw && Math.abs(dy) <= hh) {
                             const dSq = dx * dx + dy * dy;
                             if (dSq < bestDistSq) {
                                 bestDistSq = dSq;

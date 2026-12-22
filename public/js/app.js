@@ -43,9 +43,18 @@ let currentSort = 'semantic'; // 'semantic' | 'similarity' | 'vibe' | 'color' | 
 let semanticLayout = 'som'; // 'som' | 'umap'
 let similarityEngine = 'hybrid'; // 'hybrid' | 'semantic' | 'visual'
 let similarityReferenceImage = null;
+let similarityMaxImages = Math.max(0, Math.min(200, parseInt(localStorage.getItem('similarityMaxImages') || '0', 10) || 0));
 let vibeAnchorStart = null;
 let vibeAnchorEnd = null;
 let isAnalyzing = false;
+
+// Moodboard mode & generator state
+let moodboardSource = localStorage.getItem('moodboardSource') || 'similar'; // 'similar' | 'vibe' | 'color' | 'best' | 'prompt' | 'mix'
+let moodboardLayout = localStorage.getItem('moodboardLayout') || 'masonry'; // 'masonry' | 'hero' | 'grid'
+let moodboardMaxImages = Math.max(6, Math.min(120, parseInt(localStorage.getItem('moodboardMaxImages') || '24', 10) || 24));
+let moodboardDiverse = localStorage.getItem('moodboardDiverse') !== 'false';
+let moodboardSeed = 0;
+let moodboardAnchorImage = null;
 
 // Duplicates modal state
 let duplicateClusters = [];
@@ -1042,6 +1051,8 @@ async function performItemAction(action, item) {
         setReferenceImage(master);
         if (currentSort !== 'similarity') await setSorting('similarity');
         else await sortBySimilarity();
+    } else if (action === 'moodboard') {
+        await buildMoodboardFromItem(master);
     } else if (action === 'vibe-a') {
         setVibeAnchorSlot('start', master);
     } else if (action === 'vibe-b') {
@@ -1738,11 +1749,13 @@ function setSimilarityEngine(engine) {
     similarityEngine = engine;
     ['hybrid', 'semantic', 'visual'].forEach(e => {
         document.getElementById(`sim-engine-${e}`)?.classList.toggle('active', e === engine);
+        document.getElementById(`mb-engine-${e}`)?.classList.toggle('active', e === engine);
     });
     showToast(`Similarity: ${engine.toUpperCase()}`);
 
     if (pinnedItem) renderInspectorNeighbors(pinnedItem);
     if (currentSort === 'similarity' && similarityReferenceImage) sortBySimilarity();
+    else if (currentSort === 'moodboard') buildMoodboard();
     else if (currentSort === 'vibe' && vibeAnchorStart && vibeAnchorEnd) sortByVibeGradient();
 }
 
@@ -1753,6 +1766,8 @@ function updateHudHint() {
     let hint = '';
     if (isDiscoveryActive) {
         hint = discoveryContextText || 'Flying through semantic context...';
+    } else if (currentSort === 'moodboard') {
+        hint = `MOODBOARD · ${moodboardSource.toUpperCase()} · ${moodboardLayout.toUpperCase()} (${currentVisibleImages.length}/${moodboardMaxImages})`;
     } else if (currentSort === 'similarity' && !similarityReferenceImage) {
         hint = 'Right-click an image to set similarity reference';
     } else if (currentSort === 'vibe' && (!vibeAnchorStart || !vibeAnchorEnd)) {
@@ -3097,10 +3112,13 @@ async function setSorting(mode) {
 
     const simInfo = document.getElementById('similarity-info');
     if (simInfo) simInfo.style.display = mode === 'similarity' ? 'flex' : 'none';
+    const mbInfo = document.getElementById('moodboard-info');
+    if (mbInfo) mbInfo.style.display = mode === 'moodboard' ? 'flex' : 'none';
     const semLayoutCtrl = document.getElementById('semantic-layout-control');
     if (semLayoutCtrl) semLayoutCtrl.style.display = mode === 'semantic' ? '' : 'none';
 
     updateVibeAnchorDisplay();
+    updateMoodboardUi();
     updateHudHint();
 
     if (mode !== 'similarity' && isHighlighting && !(isDiscoveryActive && discoveryStyle === 'scan')) {
@@ -3108,6 +3126,11 @@ async function setSorting(mode) {
     }
 
     if (images.length === 0) return;
+
+    if (mode === 'moodboard') {
+        await buildMoodboard();
+        return;
+    }
 
     if (mode === 'vibe') {
         if (!vibeAnchorStart || !vibeAnchorEnd) {
@@ -3263,64 +3286,89 @@ function displayImages(imageList) {
         return;
     }
 
-    const MIN_SPACING = Math.max(105, renderer.imageSize2D * 1.32);
+    const isPreScaledBoard = !is3D && validItems.length > 0 && Boolean(validItems[0]._boardPreScaled);
+    let scaledItems;
 
-    let minX = Infinity, maxX = -Infinity;
-    let minY = Infinity, maxY = -Infinity;
-    let minZ = Infinity, maxZ = -Infinity;
-
-    for (const item of validItems) {
-        const cx = is3D ? item.x3 : item.x;
-        const cy = is3D ? item.y3 : item.y;
-        const cz = is3D ? item.z3 : 0;
-        if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
-        if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
-        if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
-    }
-
-    const rangeX = Math.max(maxX - minX, 1);
-    const rangeY = Math.max(maxY - minY, 1);
-    const rangeZ = Math.max(maxZ - minZ, 1);
-
-    const isOrganic = currentSort === 'semantic' && semanticLayout === 'umap' && !validItems[0]._queryScore;
-    const maxRange2D = Math.max(rangeX, rangeY);
-    // Uniform architectural Swiss Grid spacing for all grid-based 2D & 3D views (no stretching!)
-    let scaleX, scaleY, scaleZ;
-    if (isOrganic) {
-        const uScale = Math.max(3600 / (maxRange2D + 2), 92);
-        scaleX = uScale;
-        scaleY = uScale;
-        scaleZ = Math.max(2600 / (rangeZ + 2), 92);
-    } else {
-        const gridStep = Math.max(MIN_SPACING, renderer.imageSize2D * 1.38);
-        const targetSpan = is3D ? 2800 : 3600;
-        const maxRange = is3D ? Math.max(rangeX, rangeY, rangeZ) : maxRange2D;
-        const uniformCell = Math.max(targetSpan / (maxRange + 2), gridStep);
-        scaleX = uniformCell;
-        scaleY = uniformCell;
-        scaleZ = uniformCell;
-    }
-
-    currentWorldWidth = scaleX * rangeX + MIN_SPACING * 2;
-    currentWorldHeight = scaleY * rangeY + MIN_SPACING * 2;
-    currentWorldDepth = scaleZ * rangeZ + MIN_SPACING * 2;
-
-    const midX = (minX + maxX) / 2;
-    const midY = (minY + maxY) / 2;
-    const midZ = (minZ + maxZ) / 2;
-
-    const scaledItems = validItems.map(item => {
-        const scaled = { ...item };
-        if (is3D) {
-            scaled.x3 = (item.x3 - midX) * scaleX;
-            scaled.y3 = (item.y3 - midY) * scaleY;
-            scaled.z3 = (item.z3 - midZ) * scaleZ;
-        } else {
-            scaled.x = (item.x - minX) * scaleX + MIN_SPACING;
-            scaled.y = (item.y - minY) * scaleY + MIN_SPACING;
+    if (isPreScaledBoard) {
+        // Editorial Moodboard coordinates are already exact world-space pixel boxes (_boardW x _boardH)
+        let bMinX = Infinity, bMaxX = -Infinity, bMinY = Infinity, bMaxY = -Infinity;
+        for (const item of validItems) {
+            const hw = (item._boardW || renderer.imageSize2D) * 0.5;
+            const hh = (item._boardH || renderer.imageSize2D) * 0.5;
+            if (item.x - hw < bMinX) bMinX = item.x - hw;
+            if (item.x + hw > bMaxX) bMaxX = item.x + hw;
+            if (item.y - hh < bMinY) bMinY = item.y - hh;
+            if (item.y + hh > bMaxY) bMaxY = item.y + hh;
         }
-        return scaled;
-    });
+        const pad = 48;
+        currentWorldWidth = Math.max(200, (bMaxX - bMinX) + pad * 2);
+        currentWorldHeight = Math.max(200, (bMaxY - bMinY) + pad * 2);
+        currentWorldDepth = 1000;
+        scaledItems = validItems.map(item => ({
+            ...item,
+            x: item.x - bMinX + pad,
+            y: item.y - bMinY + pad
+        }));
+    } else {
+        const MIN_SPACING = Math.max(105, renderer.imageSize2D * 1.32);
+
+        let minX = Infinity, maxX = -Infinity;
+        let minY = Infinity, maxY = -Infinity;
+        let minZ = Infinity, maxZ = -Infinity;
+
+        for (const item of validItems) {
+            const cx = is3D ? item.x3 : item.x;
+            const cy = is3D ? item.y3 : item.y;
+            const cz = is3D ? item.z3 : 0;
+            if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+            if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
+        }
+
+        const rangeX = Math.max(maxX - minX, 1);
+        const rangeY = Math.max(maxY - minY, 1);
+        const rangeZ = Math.max(maxZ - minZ, 1);
+
+        const isOrganic = currentSort === 'semantic' && semanticLayout === 'umap' && !validItems[0]._queryScore;
+        const maxRange2D = Math.max(rangeX, rangeY);
+        // Uniform architectural Swiss Grid spacing for all grid-based 2D & 3D views (no stretching!)
+        let scaleX, scaleY, scaleZ;
+        if (isOrganic) {
+            const uScale = Math.max(3600 / (maxRange2D + 2), 92);
+            scaleX = uScale;
+            scaleY = uScale;
+            scaleZ = Math.max(2600 / (rangeZ + 2), 92);
+        } else {
+            const gridStep = Math.max(MIN_SPACING, renderer.imageSize2D * 1.38);
+            const targetSpan = is3D ? 2800 : 3600;
+            const maxRange = is3D ? Math.max(rangeX, rangeY, rangeZ) : maxRange2D;
+            const uniformCell = Math.max(targetSpan / (maxRange + 2), gridStep);
+            scaleX = uniformCell;
+            scaleY = uniformCell;
+            scaleZ = uniformCell;
+        }
+
+        currentWorldWidth = scaleX * rangeX + MIN_SPACING * 2;
+        currentWorldHeight = scaleY * rangeY + MIN_SPACING * 2;
+        currentWorldDepth = scaleZ * rangeZ + MIN_SPACING * 2;
+
+        const midX = (minX + maxX) / 2;
+        const midY = (minY + maxY) / 2;
+        const midZ = (minZ + maxZ) / 2;
+
+        scaledItems = validItems.map(item => {
+            const scaled = { ...item };
+            if (is3D) {
+                scaled.x3 = (item.x3 - midX) * scaleX;
+                scaled.y3 = (item.y3 - midY) * scaleY;
+                scaled.z3 = (item.z3 - midZ) * scaleZ;
+            } else {
+                scaled.x = (item.x - minX) * scaleX + MIN_SPACING;
+                scaled.y = (item.y - minY) * scaleY + MIN_SPACING;
+            }
+            return scaled;
+        });
+    }
 
     currentVisibleImages = scaledItems;
 
@@ -3500,7 +3548,9 @@ function clearAll() {
     clearHighlight();
 
     if (images.length > 0) {
-        if (currentSort === 'similarity' && similarityReferenceImage) {
+        if (currentSort === 'moodboard') {
+            buildMoodboard();
+        } else if (currentSort === 'similarity' && similarityReferenceImage) {
             sortBySimilarity();
         } else if (currentSort === 'vibe' && vibeAnchorStart && vibeAnchorEnd) {
             sortByVibeGradient();
@@ -3666,6 +3716,11 @@ async function applyFilters() {
     const searchInput = document.getElementById('search-input');
     const rawQuery = searchInput ? searchInput.value.trim() : '';
 
+    if (currentSort === 'moodboard') {
+        await buildMoodboard();
+        return;
+    }
+
     // True Zero-Shot Natural Language Search via SigLIP Text Encoder
     if (searchMode === 'ai' && rawQuery.length > 0 && isElectron) {
         const base = getFilteredBaseImages(true);
@@ -3824,7 +3879,7 @@ async function sortBySimilarity(sourceList = null) {
     }
 
     const base = sourceList || (hasActiveFilters() ? getFilteredBaseImages() : images);
-    const scored = base.map(img => ({
+    let scored = base.map(img => ({
         ...img,
         similarity: img.path === similarityReferenceImage.path
             ? 1.0
@@ -3832,6 +3887,9 @@ async function sortBySimilarity(sourceList = null) {
     }));
 
     scored.sort((a, b) => b.similarity - a.similarity);
+    if (similarityMaxImages > 0 && scored.length > similarityMaxImages) {
+        scored = scored.slice(0, similarityMaxImages);
+    }
 
     // Crisp architectural integer Square-Spiral Grid radiating from reference at (0, 0)
     let gx = 0, gy = 0;
@@ -4046,6 +4104,485 @@ async function sortByVibeGradient(sourceList = null) {
 
     displayImages(projected);
     if (!is3D) centerMap();
+}
+
+// ============================================
+// MOODBOARD GENERATOR & EDITORIAL LAYOUTS
+// ============================================
+
+function getMoodboardAnchor(pool) {
+    const candidates = [moodboardAnchorImage, similarityReferenceImage, pinnedItem];
+    for (const c of candidates) {
+        if (!c) continue;
+        const found = pool.find(img => img.path === c.path) || findMasterImageByPath(c.path);
+        if (found) return found;
+    }
+    return pool.find(img => img.features || img.visualFeatures) || pool[0] || null;
+}
+
+function areNearDuplicatesForBoard(a, b) {
+    if (!a || !b) return false;
+    if (a.dHash && b.dHash && a.dHash.length === 16 && b.dHash.length === 16) {
+        const hi = (parseInt(a.dHash.slice(0, 8), 16) ^ parseInt(b.dHash.slice(0, 8), 16)) >>> 0;
+        const lo = (parseInt(a.dHash.slice(8, 16), 16) ^ parseInt(b.dHash.slice(8, 16), 16)) >>> 0;
+        if (popcount32(hi) + popcount32(lo) <= 6) return true;
+    }
+    const sim = computeSimilarity(a, b);
+    return sim >= 0.955;
+}
+
+function selectDiverseTop(orderedList, maxCount, diverse = true) {
+    if (!orderedList || orderedList.length === 0) return [];
+    const cap = Math.max(1, Math.min(maxCount, orderedList.length));
+    if (!diverse) return orderedList.slice(0, cap);
+
+    const picked = [];
+    const deferred = [];
+    for (let i = 0; i < orderedList.length && picked.length < cap; i++) {
+        const cand = orderedList[i];
+        let dup = false;
+        for (let j = 0; j < picked.length; j++) {
+            if (areNearDuplicatesForBoard(cand, picked[j])) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) picked.push(cand);
+        else deferred.push(cand);
+    }
+
+    // Fill remaining slots gracefully if strict diversity had fewer items than requested
+    for (let i = 0; i < deferred.length && picked.length < cap; i++) {
+        picked.push(deferred[i]);
+    }
+    return picked;
+}
+
+function seededNoise(str, seed) {
+    let h = (2166136261 ^ (seed * 16777619)) >>> 0;
+    for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619) >>> 0;
+    }
+    return (h / 4294967295) - 0.5;
+}
+
+function getMoodboardRgbDistance(img, targetRgb) {
+    if (!targetRgb || targetRgb.length < 3) return 999;
+    const [tr, tg, tb] = targetRgb;
+    let best = 999;
+    if (Array.isArray(img.color) && img.color.length >= 3) {
+        best = Math.min(best, Math.hypot(img.color[0] - tr, img.color[1] - tg, img.color[2] - tb));
+    }
+    if (Array.isArray(img.palette)) {
+        for (let i = 0; i < Math.min(3, img.palette.length); i++) {
+            const c = img.palette[i];
+            if (Array.isArray(c) && c.length >= 3) {
+                const d = Math.hypot(c[0] - tr, c[1] - tg, c[2] - tb) + i * 8;
+                if (d < best) best = d;
+            }
+        }
+    }
+    return best;
+}
+
+function pickDiverseMix(pool, maxCount, seed) {
+    const valid = pool.filter(img => img.features || img.visualFeatures);
+    const list = valid.length >= 2 ? valid : pool;
+    const cap = Math.max(1, Math.min(maxCount, list.length));
+    if (list.length <= cap) return [...list];
+
+    // Sort once by aesthetic score + deterministic seed offset to pick strong starting centerpiece
+    const startIdx = Math.abs(seed * 7) % Math.min(list.length, 24);
+    const byScore = [...list].sort((a, b) => (b.aestheticScore || 0) - (a.aestheticScore || 0));
+    const picked = [byScore[startIdx]];
+    const pickedSet = new Set([picked[0].path]);
+
+    // Sample candidate window (up to 400 items) for fast O(N*K) farthest-point visual diversity
+    const step = Math.max(1, Math.floor(list.length / 400));
+    const sample = [];
+    for (let i = 0; i < list.length; i += step) sample.push(list[i]);
+
+    const maxSimToPicked = new Float32Array(sample.length).fill(-1);
+    for (let i = 0; i < sample.length; i++) {
+        maxSimToPicked[i] = computeSimilarity(picked[0], sample[i]);
+    }
+
+    while (picked.length < cap) {
+        let bestIdx = -1;
+        let bestObjective = Infinity;
+        for (let i = 0; i < sample.length; i++) {
+            const cand = sample[i];
+            if (pickedSet.has(cand.path)) continue;
+            // Lower maxSim = more visually distinct from what's already on the board; slight aesthetic bonus
+            const aesBonus = ((cand.aestheticScore || 5) / 10) * 0.08;
+            const jitter = seed > 0 ? seededNoise(cand.path, seed) * 0.05 : 0;
+            const obj = maxSimToPicked[i] - aesBonus + jitter;
+            if (obj < bestObjective) {
+                bestObjective = obj;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx < 0) break;
+        const chosen = sample[bestIdx];
+        picked.push(chosen);
+        pickedSet.add(chosen.path);
+        for (let i = 0; i < sample.length; i++) {
+            if (pickedSet.has(sample[i].path)) continue;
+            const s = computeSimilarity(chosen, sample[i]);
+            if (s > maxSimToPicked[i]) maxSimToPicked[i] = s;
+        }
+    }
+    return picked;
+}
+
+function applyMoodboardLayout(items) {
+    const n = items.length;
+    if (n === 0) return [];
+
+    const colW = 240;
+    const gap = 16;
+
+    const getAspect = (img) => {
+        if (img.width > 0 && img.height > 0) {
+            return Math.max(0.56, Math.min(1.85, img.width / img.height));
+        }
+        return 1.0;
+    };
+
+    const positioned = items.map(img => ({ ...img, _boardPreScaled: true }));
+
+    if (moodboardLayout === 'grid') {
+        const cols = Math.max(2, Math.min(8, Math.ceil(Math.sqrt(n * 1.35))));
+        const cell = 220;
+        const step = cell + gap;
+        positioned.forEach((img, i) => {
+            const c = i % cols;
+            const r = Math.floor(i / cols);
+            img.x = c * step + cell * 0.5;
+            img.y = r * step + cell * 0.5;
+            img._boardW = cell;
+            img._boardH = cell;
+            img.x3 = c - (cols - 1) * 0.5;
+            img.y3 = r - Math.floor((n - 1) / cols) * 0.5;
+            img.z3 = 0;
+        });
+        return positioned;
+    }
+
+    // Masonry or Editorial Hero Board
+    const isHero = moodboardLayout === 'hero' && n >= 4;
+    const minCols = isHero ? 3 : 2;
+    const cols = Math.max(minCols, Math.min(7, Math.round(Math.sqrt(n * (isHero ? 1.25 : 1.45)))));
+    const colHeights = new Array(cols).fill(0);
+    const colStep = colW + gap;
+
+    let startIndex = 0;
+    if (isHero) {
+        const hero = positioned[0];
+        const heroW = colW * 2 + gap;
+        const heroAr = getAspect(hero);
+        const heroH = Math.round(Math.max(colW * 1.2, Math.min(colW * 2.15, heroW / heroAr)));
+        hero.x = heroW * 0.5;
+        hero.y = heroH * 0.5;
+        hero._boardW = heroW;
+        hero._boardH = heroH;
+        hero.x3 = 0;
+        hero.y3 = 0;
+        hero.z3 = 1.5;
+        colHeights[0] = heroH + gap;
+        colHeights[1] = heroH + gap;
+        startIndex = 1;
+    }
+
+    for (let i = startIndex; i < n; i++) {
+        const img = positioned[i];
+        // Pick shortest column so bottom silhouette stays balanced like a curated magazine board
+        let bestCol = 0;
+        for (let c = 1; c < cols; c++) {
+            if (colHeights[c] < colHeights[bestCol]) bestCol = c;
+        }
+        const ar = getAspect(img);
+        const h = Math.round(colW / ar);
+        img.x = bestCol * colStep + colW * 0.5;
+        img.y = colHeights[bestCol] + h * 0.5;
+        img._boardW = colW;
+        img._boardH = h;
+        colHeights[bestCol] += h + gap;
+
+        // Clean 3D gallery wall fallback coordinates
+        img.x3 = bestCol - (cols - 1) * 0.5;
+        img.y3 = (img.y / colStep) - 2;
+        img.z3 = (i % 3) * 0.35;
+    }
+
+    return positioned;
+}
+
+function updateMoodboardUi() {
+    ['similar', 'vibe', 'color', 'best', 'prompt', 'mix'].forEach(src => {
+        document.getElementById(`mb-src-${src}`)?.classList.toggle('active', moodboardSource === src);
+    });
+    ['masonry', 'hero', 'grid'].forEach(lay => {
+        document.getElementById(`mb-lay-${lay}`)?.classList.toggle('active', moodboardLayout === lay);
+    });
+    ['hybrid', 'semantic', 'visual'].forEach(eng => {
+        document.getElementById(`mb-engine-${eng}`)?.classList.toggle('active', similarityEngine === eng);
+    });
+
+    const engRow = document.getElementById('mb-engine-row');
+    if (engRow) engRow.style.display = moodboardSource === 'similar' ? '' : 'none';
+
+    const maxSlider = document.getElementById('mb-max-slider');
+    const maxVal = document.getElementById('mb-max-value');
+    if (maxSlider) maxSlider.value = String(moodboardMaxImages);
+    if (maxVal) maxVal.textContent = String(moodboardMaxImages);
+
+    const divBtn = document.getElementById('mb-diverse-btn');
+    if (divBtn) {
+        divBtn.textContent = moodboardDiverse ? 'Unique: ON' : 'Unique: OFF';
+        divBtn.classList.toggle('active', moodboardDiverse);
+    }
+
+    const anchorEl = document.getElementById('mb-anchor-name');
+    if (anchorEl) {
+        const anchor = moodboardAnchorImage || similarityReferenceImage || pinnedItem;
+        if (moodboardSource === 'vibe') {
+            anchorEl.textContent = (vibeAnchorStart && vibeAnchorEnd)
+                ? `${vibeAnchorStart.name} → ${vibeAnchorEnd.name}`
+                : 'Right-click two images → Vibe A & B';
+        } else if (moodboardSource === 'best') {
+            anchorEl.textContent = `Top ${moodboardMaxImages} by Aesthetic Score`;
+        } else if (moodboardSource === 'mix') {
+            anchorEl.textContent = `Curated diverse mix (${moodboardMaxImages} max)`;
+        } else if (moodboardSource === 'prompt') {
+            const q = document.getElementById('search-input')?.value.trim() || '';
+            anchorEl.textContent = q ? `Query: "${q}"` : 'Type in Search / AI Prompt below';
+        } else {
+            anchorEl.textContent = anchor ? `Anchor: ${anchor.name}` : 'Right-click any image → Build Moodboard';
+        }
+    }
+}
+
+async function setMoodboardSource(source) {
+    moodboardSource = source;
+    localStorage.setItem('moodboardSource', source);
+    updateMoodboardUi();
+    if (currentSort === 'moodboard') await buildMoodboard();
+}
+
+async function setMoodboardLayout(layout) {
+    moodboardLayout = layout;
+    localStorage.setItem('moodboardLayout', layout);
+    updateMoodboardUi();
+    if (currentSort === 'moodboard') await buildMoodboard();
+}
+
+async function setMoodboardMaxImages(val) {
+    moodboardMaxImages = Math.max(6, Math.min(120, parseInt(val, 10) || 24));
+    localStorage.setItem('moodboardMaxImages', String(moodboardMaxImages));
+    updateMoodboardUi();
+    if (currentSort === 'moodboard') await buildMoodboard();
+}
+
+async function toggleMoodboardDiversity() {
+    moodboardDiverse = !moodboardDiverse;
+    localStorage.setItem('moodboardDiverse', String(moodboardDiverse));
+    updateMoodboardUi();
+    if (currentSort === 'moodboard') await buildMoodboard();
+}
+
+async function remixMoodboard() {
+    moodboardSeed++;
+    if (currentSort !== 'moodboard') await setSorting('moodboard');
+    else await buildMoodboard();
+}
+
+async function buildMoodboardFromItem(item, sourceOverride = null) {
+    const master = findMasterImageByPath(item.path) || item;
+    moodboardAnchorImage = master;
+    similarityReferenceImage = master;
+    if (renderer) renderer.setMarkers({ referencePath: master.path });
+    const refNameEl = document.getElementById('similarity-ref-name');
+    if (refNameEl) refNameEl.textContent = `Ref: ${master.name}`;
+
+    if (sourceOverride) {
+        moodboardSource = sourceOverride;
+        localStorage.setItem('moodboardSource', sourceOverride);
+    } else if (!['similar', 'color'].includes(moodboardSource)) {
+        moodboardSource = 'similar';
+        localStorage.setItem('moodboardSource', 'similar');
+    }
+
+    moodboardSeed = 0;
+    if (currentSort !== 'moodboard') await setSorting('moodboard');
+    else await buildMoodboard();
+    showToast(`Moodboard (${moodboardMaxImages} max) from ${master.name}`);
+}
+
+async function openCurrentAsMoodboard(source) {
+    moodboardSource = source;
+    localStorage.setItem('moodboardSource', source);
+    if (similarityReferenceImage) moodboardAnchorImage = similarityReferenceImage;
+    await setSorting('moodboard');
+}
+
+async function buildMoodboard() {
+    if (images.length === 0) return;
+    updateMoodboardUi();
+
+    const searchInput = document.getElementById('search-input');
+    const rawQuery = searchInput ? searchInput.value.trim() : '';
+    const pool = getFilteredBaseImages(moodboardSource === 'prompt' && searchMode === 'ai' && rawQuery.length > 0);
+
+    if (pool.length === 0) {
+        displayImages([]);
+        showEmptyState('NO MATCHING IMAGES', 'Broaden active filters to generate a moodboard.', true);
+        return;
+    }
+    hideEmptyState();
+
+    const maxCount = Math.max(2, Math.min(moodboardMaxImages, pool.length));
+    let ordered = [];
+
+    if (moodboardSource === 'prompt' && rawQuery.length > 0 && searchMode === 'ai' && isElectron) {
+        const res = await window.electronAPI.encodeTextQuery(rawQuery);
+        if (res && res.embedding) {
+            const qv = res.embedding;
+            ordered = pool
+                .filter(img => img.features)
+                .map(img => ({ ...img, _queryScore: cosineSimilarity(qv, img.features) }))
+                .sort((a, b) => b._queryScore - a._queryScore);
+        } else {
+            ordered = [...pool];
+        }
+    } else if (moodboardSource === 'vibe') {
+        if (vibeAnchorStart && vibeAnchorEnd) {
+            const startVec = getCombinedEmbedding(vibeAnchorStart);
+            const endVec = getCombinedEmbedding(vibeAnchorEnd);
+            if (startVec && endVec && startVec.length === endVec.length) {
+                const vibeVec = new Array(startVec.length);
+                let normSq = 0;
+                for (let i = 0; i < startVec.length; i++) {
+                    const d = endVec[i] - startVec[i];
+                    vibeVec[i] = d;
+                    normSq += d * d;
+                }
+                if (normSq > 0) {
+                    const proj = pool.map(img => {
+                        const vec = getCombinedEmbedding(img);
+                        if (!vec || vec.length !== startVec.length) return { ...img, vibePosition: 0.5 };
+                        let dot = 0;
+                        for (let j = 0; j < vec.length; j++) dot += (vec[j] - startVec[j]) * vibeVec[j];
+                        return { ...img, vibePosition: dot / normSq };
+                    }).sort((a, b) => a.vibePosition - b.vibePosition);
+
+                    // Evenly sample across the full A -> B continuum!
+                    const sampled = [];
+                    const used = new Set();
+                    for (let k = 0; k < maxCount; k++) {
+                        const frac = maxCount === 1 ? 0.5 : k / (maxCount - 1);
+                        let idx = Math.round(frac * (proj.length - 1));
+                        if (moodboardSeed > 0 && k > 0 && k < maxCount - 1) {
+                            idx = Math.max(0, Math.min(proj.length - 1, idx + ((moodboardSeed * 3 + k) % 5) - 2));
+                        }
+                        while (idx < proj.length && used.has(proj[idx].path)) idx++;
+                        if (idx < proj.length) {
+                            used.add(proj[idx].path);
+                            sampled.push(proj[idx]);
+                        }
+                    }
+                    ordered = sampled;
+                }
+            }
+        } else {
+            showToast('Right-click two images for Vibe A & B — showing Similarity board');
+        }
+    } else if (moodboardSource === 'color') {
+        const anchor = getMoodboardAnchor(pool);
+        const targetRgb = activeColorFilter || (anchor && (anchor.color || (anchor.palette && anchor.palette[0]))) || [128, 128, 128];
+        ordered = pool
+            .map(img => {
+                const dist = getMoodboardRgbDistance(img, targetRgb);
+                const jitter = moodboardSeed > 0 ? seededNoise(img.path, moodboardSeed) * 18 : 0;
+                return { ...img, _colorDist: (anchor && img.path === anchor.path && !activeColorFilter) ? -1 : (dist + jitter) };
+            })
+            .sort((a, b) => a._colorDist - b._colorDist);
+    } else if (moodboardSource === 'best') {
+        ordered = [...pool].sort((a, b) => {
+            const sa = (a.aestheticScore || 0) + (moodboardSeed > 0 ? seededNoise(a.path, moodboardSeed) * 0.55 : 0);
+            const sb = (b.aestheticScore || 0) + (moodboardSeed > 0 ? seededNoise(b.path, moodboardSeed) * 0.55 : 0);
+            return sb - sa;
+        });
+    } else if (moodboardSource === 'mix') {
+        ordered = pickDiverseMix(pool, maxCount, moodboardSeed);
+    }
+
+    // Default / fallback: Similarity around Anchor image
+    if (ordered.length === 0) {
+        const anchor = getMoodboardAnchor(pool);
+        if (anchor) {
+            moodboardAnchorImage = anchor;
+            ordered = pool.map(img => {
+                const rawSim = img.path === anchor.path ? 1.0 : computeSimilarity(anchor, img);
+                const jitter = (moodboardSeed > 0 && img.path !== anchor.path)
+                    ? seededNoise(img.path, moodboardSeed) * 0.06
+                    : 0;
+                return { ...img, similarity: rawSim, _mbSort: rawSim + jitter };
+            }).sort((a, b) => b._mbSort - a._mbSort);
+        } else {
+            ordered = [...pool];
+        }
+    }
+
+    const picked = (moodboardSource === 'vibe' || moodboardSource === 'mix')
+        ? ordered.slice(0, maxCount)
+        : selectDiverseTop(ordered, maxCount, moodboardDiverse);
+
+    const laidOut = applyMoodboardLayout(picked);
+    updateMoodboardUi();
+    displayImages(laidOut);
+    updateHudHint();
+    if (!is3D) centerMap();
+}
+
+function saveMoodboardAsCollection() {
+    if (!currentVisibleImages || currentVisibleImages.length === 0) {
+        showToast('No images on moodboard to save');
+        return;
+    }
+    const paths = currentVisibleImages.map(i => i.path);
+    openCollectionModal(paths);
+
+    // Pre-fill a helpful default moodboard name in the collection modal input
+    const input = document.getElementById('collection-name-input');
+    if (input) {
+        const anchor = moodboardAnchorImage || similarityReferenceImage || pinnedItem;
+        const firstTag = anchor && Array.isArray(anchor.keywords) && anchor.keywords.length > 0
+            ? (anchor.keywords[0].className || anchor.keywords[0])
+            : '';
+        const srcLabel = moodboardSource.toUpperCase();
+        const hint = firstTag ? `${firstTag}` : srcLabel;
+        input.value = `Moodboard · ${hint} (${paths.length})`;
+        input.select();
+    }
+}
+
+async function exportMoodboardPng() {
+    if (!isElectron || !currentVisibleImages || currentVisibleImages.length === 0) return;
+    const paths = currentVisibleImages.map(i => i.path);
+    const title = `MOODBOARD · ${moodboardSource.toUpperCase()} (${paths.length})`;
+    showToast(`Rendering ${paths.length}-image Moodboard PNG...`);
+    const res = await window.electronAPI.exportContactSheet({
+        filePaths: paths,
+        title,
+        columns: Math.min(7, Math.max(2, Math.ceil(Math.sqrt(paths.length * 1.35))))
+    });
+    if (res && res.success) {
+        showToast(`Saved Moodboard PNG (${res.count} images)`);
+    } else if (res && !res.canceled) {
+        showToast(res.error || 'Moodboard export failed');
+    }
 }
 
 // ============================================
@@ -5749,6 +6286,43 @@ function closeStartPopup(openSelectionIfEmpty = true) {
             }
         });
     }
+
+    const mbMaxSlider = document.getElementById('mb-max-slider');
+    if (mbMaxSlider) {
+        mbMaxSlider.value = String(moodboardMaxImages);
+        let mbTimer = null;
+        mbMaxSlider.addEventListener('input', (e) => {
+            const val = Math.max(6, Math.min(120, parseInt(e.target.value, 10) || 24));
+            moodboardMaxImages = val;
+            localStorage.setItem('moodboardMaxImages', String(val));
+            const maxVal = document.getElementById('mb-max-value');
+            if (maxVal) maxVal.textContent = String(val);
+            if (mbTimer) clearTimeout(mbTimer);
+            mbTimer = setTimeout(() => {
+                if (currentSort === 'moodboard') buildMoodboard();
+            }, 90);
+        });
+    }
+
+    const simMaxSlider = document.getElementById('sim-max-slider');
+    const simMaxVal = document.getElementById('sim-max-value');
+    if (simMaxSlider) {
+        simMaxSlider.value = String(similarityMaxImages);
+        if (simMaxVal) simMaxVal.textContent = similarityMaxImages === 0 ? 'All' : String(similarityMaxImages);
+        let simTimer = null;
+        simMaxSlider.addEventListener('input', (e) => {
+            const val = Math.max(0, Math.min(200, parseInt(e.target.value, 10) || 0));
+            similarityMaxImages = val;
+            localStorage.setItem('similarityMaxImages', String(val));
+            if (simMaxVal) simMaxVal.textContent = val === 0 ? 'All' : String(val);
+            if (simTimer) clearTimeout(simTimer);
+            simTimer = setTimeout(() => {
+                if (currentSort === 'similarity' && similarityReferenceImage) sortBySimilarity();
+            }, 110);
+        });
+    }
+
+    updateMoodboardUi();
 
     const previewSizeSlider = document.getElementById('preview-size-slider');
     if (previewSizeSlider) {
