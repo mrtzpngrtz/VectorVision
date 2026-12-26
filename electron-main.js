@@ -838,20 +838,68 @@ ipcMain.handle('export-files', async (event, filePaths) => {
     return { success: true, copied, destDir };
 });
 
-// Export a sleek Swiss dark-mode Contact Sheet PNG using Sharp
+// Export a sleek Swiss dark-mode Contact Sheet or Exact-Format Moodboard PNG using Sharp
 ipcMain.handle('export-contact-sheet', async (event, options) => {
-    const { filePaths = [], title = 'VECTORVISION', columns = 6, tileSize = 320 } = options || {};
+    const { filePaths = [], title = 'VECTORVISION', columns = 6, tileSize = 320, boardLayout = null } = options || {};
     const validPaths = filePaths.filter(p => fs.existsSync(p)).slice(0, 144);
     if (validPaths.length === 0) return { success: false, error: 'No files to export' };
 
     const safeName = title.toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || 'contact_sheet';
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-        defaultPath: `${safeName}_sheet.png`,
+        defaultPath: `${safeName}${boardLayout ? '' : '_sheet'}.png`,
         filters: [{ name: 'PNG Image', extensions: ['png'] }]
     });
     if (canceled || !filePath) return { canceled: true };
 
     try {
+        // Exact 1:1 Moodboard artboard export (16:9, A4, 4:5, 1:1, Custom W×H, Masonry / Hero / Grid)
+        if (boardLayout && Array.isArray(boardLayout.items) && boardLayout.items.length > 0 && boardLayout.width > 0 && boardLayout.height > 0) {
+            const width = Math.max(320, Math.min(4096, Math.round(boardLayout.width)));
+            const height = Math.max(320, Math.min(4096, Math.round(boardLayout.height)));
+            const composites = [];
+            let renderedCount = 0;
+
+            for (const entry of boardLayout.items.slice(0, 144)) {
+                if (!entry || !entry.path || !fs.existsSync(entry.path)) continue;
+                let source = entry.path;
+                if (isVideo(entry.path)) {
+                    try { source = await getOrCreateThumbnail(entry.path); } catch (_) { continue; }
+                }
+
+                const tw = Math.max(16, Math.round(entry.w * width));
+                const th = Math.max(16, Math.round(entry.h * height));
+                const left = Math.max(0, Math.min(width - tw, Math.round(entry.x * width)));
+                const top = Math.max(0, Math.min(height - th, Math.round(entry.y * height)));
+
+                try {
+                    const tileBuf = await sharp(source, { animated: false })
+                        .rotate()
+                        .resize(tw, th, { fit: 'cover', position: 'centre' })
+                        .png()
+                        .toBuffer();
+
+                    composites.push({ input: tileBuf, left, top });
+                    renderedCount++;
+                } catch (tileErr) {
+                    console.warn(`Moodboard PNG skipped ${entry.path}:`, tileErr.message);
+                }
+            }
+
+            await sharp({
+                create: {
+                    width,
+                    height,
+                    channels: 4,
+                    background: { r: 10, g: 10, b: 10, alpha: 1 }
+                }
+            })
+                .composite(composites)
+                .png({ compressionLevel: 6 })
+                .toFile(filePath);
+
+            return { success: true, filePath, count: renderedCount, width, height };
+        }
+
         const cols = Math.min(Math.max(1, columns), validPaths.length);
         const rows = Math.ceil(validPaths.length / cols);
         const gap = 16;
@@ -914,7 +962,7 @@ ipcMain.handle('export-contact-sheet', async (event, options) => {
             .png({ compressionLevel: 6 })
             .toFile(filePath);
 
-        return { success: true, filePath, count: validPaths.length };
+        return { success: true, filePath, count: validPaths.length, width, height };
     } catch (error) {
         console.error('Contact sheet export error:', error);
         return { success: false, error: error.message };

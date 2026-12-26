@@ -442,6 +442,45 @@ body.ui-hidden #sidebar-right {
     gap: 8px;
 }
 
+.mode-info-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 2px;
+}
+
+.custom-dim-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.custom-dim-row input {
+    flex: 1;
+    min-width: 0;
+    height: var(--ctrl-h);
+    padding: 0 7px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: var(--fg);
+    font-family: var(--font-mono);
+    font-size: 0.64rem;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+
+.custom-dim-row input:focus {
+    outline: none;
+    border-color: var(--border-light);
+}
+
+.custom-dim-x {
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    color: var(--fg-subtle);
+}
+
 .mode-info-text {
     font-family: var(--font-mono);
     font-size: 0.62rem;

@@ -190,6 +190,7 @@ class CanvasRenderer {
         this.discoveryTrailPaths = []; // Ordered array of recent paths for context flight trail
         this.discoveryFocusPath = null; // Currently focused hero tile in Discovery Mode
         this.prevDiscoveryFocusPath = null; // Departing hero tile for silky crossfade exit
+        this.boardFrame = null; // Optional Moodboard artboard frame { x, y, width, height, label }
 
         // Interaction callbacks
         this.onHover = null;
@@ -573,6 +574,11 @@ class CanvasRenderer {
 
     setTelemetryOverlay(enabled) {
         this.telemetryOverlay = Boolean(enabled);
+        this.requestRender();
+    }
+
+    setBoardFrame(frame) {
+        this.boardFrame = frame || null;
         this.requestRender();
     }
 
@@ -1003,6 +1009,10 @@ class CanvasRenderer {
         }
 
         // DIRECT CRISP PATH (zoomed in — spatial hash queries ONLY visible cells!)
+        if (this.boardFrame) {
+            this._drawBoardFrame2D(ctx, cam);
+        }
+
         const visible = this._queryVisible2D(cam, tileScreenPx);
         this._visibleEntries = visible;
 
@@ -1056,6 +1066,54 @@ class CanvasRenderer {
         if (hoveredEntry) {
             this.drawEntry(hoveredEntry, true, 0);
         }
+    }
+
+    _drawBoardFrame2D(ctx, cam) {
+        const f = this.boardFrame;
+        if (!f || !f.width || !f.height) return;
+        const sx = f.x * cam.scale + cam.x;
+        const sy = f.y * cam.scale + cam.y;
+        const sw = f.width * cam.scale;
+        const sh = f.height * cam.scale;
+
+        ctx.save();
+        // Elevated matte dark artboard sheet
+        ctx.fillStyle = '#0a0a0a';
+        ctx.fillRect(sx, sy, sw, sh);
+
+        // Crisp 1px Swiss artboard border
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
+
+        // Corner registration ticks outside the artboard corners
+        const tick = 10;
+        const gap = 5;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
+        ctx.beginPath();
+        // Top-left
+        ctx.moveTo(sx - gap - tick, sy); ctx.lineTo(sx - gap, sy);
+        ctx.moveTo(sx, sy - gap - tick); ctx.lineTo(sx, sy - gap);
+        // Top-right
+        ctx.moveTo(sx + sw + gap, sy); ctx.lineTo(sx + sw + gap + tick, sy);
+        ctx.moveTo(sx + sw, sy - gap - tick); ctx.lineTo(sx + sw, sy - gap);
+        // Bottom-left
+        ctx.moveTo(sx - gap - tick, sy + sh); ctx.lineTo(sx - gap, sy + sh);
+        ctx.moveTo(sx, sy + sh + gap); ctx.lineTo(sx, sy + sh + gap + tick);
+        // Bottom-right
+        ctx.moveTo(sx + sw + gap, sy + sh); ctx.lineTo(sx + sw + gap + tick, sy + sh);
+        ctx.moveTo(sx + sw, sy + sh + gap); ctx.lineTo(sx + sw, sy + sh + gap + tick);
+        ctx.stroke();
+
+        // Format label right above top-left edge
+        if (f.label && sw >= 140) {
+            ctx.font = '600 9px "Roboto Mono", monospace';
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(f.label, sx, sy - 8);
+        }
+        ctx.restore();
     }
 
     _queryVisible2D(cam, size) {

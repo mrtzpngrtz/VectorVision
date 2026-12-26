@@ -51,10 +51,15 @@ let isAnalyzing = false;
 // Moodboard mode & generator state
 let moodboardSource = localStorage.getItem('moodboardSource') || 'similar'; // 'similar' | 'vibe' | 'color' | 'best' | 'prompt' | 'mix'
 let moodboardLayout = localStorage.getItem('moodboardLayout') || 'masonry'; // 'masonry' | 'hero' | 'grid'
+let moodboardFormat = localStorage.getItem('moodboardFormat') || 'auto'; // 'auto' | '16:9' | 'a4' | '4:5' | '1:1' | 'custom'
+let moodboardOrientation = localStorage.getItem('moodboardOrientation') || 'default'; // 'default' | 'flipped'
+let moodboardCustomW = Math.max(1, parseInt(localStorage.getItem('moodboardCustomW') || '1920', 10) || 1920);
+let moodboardCustomH = Math.max(1, parseInt(localStorage.getItem('moodboardCustomH') || '1080', 10) || 1080);
 let moodboardMaxImages = Math.max(6, Math.min(120, parseInt(localStorage.getItem('moodboardMaxImages') || '24', 10) || 24));
 let moodboardDiverse = localStorage.getItem('moodboardDiverse') !== 'false';
 let moodboardSeed = 0;
 let moodboardAnchorImage = null;
+let currentMoodboardFrame = null;
 
 // Duplicates modal state
 let duplicateClusters = [];
@@ -1767,7 +1772,8 @@ function updateHudHint() {
     if (isDiscoveryActive) {
         hint = discoveryContextText || 'Flying through semantic context...';
     } else if (currentSort === 'moodboard') {
-        hint = `MOODBOARD · ${moodboardSource.toUpperCase()} · ${moodboardLayout.toUpperCase()} (${currentVisibleImages.length}/${moodboardMaxImages})`;
+        const fmtTag = moodboardFormat !== 'auto' ? ` · ${getMoodboardFormatSpec().label}` : '';
+        hint = `MOODBOARD · ${moodboardSource.toUpperCase()} · ${moodboardLayout.toUpperCase()}${fmtTag} (${currentVisibleImages.length}/${moodboardMaxImages})`;
     } else if (currentSort === 'similarity' && !similarityReferenceImage) {
         hint = 'Right-click an image to set similarity reference';
     } else if (currentSort === 'vibe' && (!vibeAnchorStart || !vibeAnchorEnd)) {
@@ -3291,25 +3297,44 @@ function displayImages(imageList) {
 
     if (isPreScaledBoard) {
         // Editorial Moodboard coordinates are already exact world-space pixel boxes (_boardW x _boardH)
-        let bMinX = Infinity, bMaxX = -Infinity, bMinY = Infinity, bMaxY = -Infinity;
-        for (const item of validItems) {
-            const hw = (item._boardW || renderer.imageSize2D) * 0.5;
-            const hh = (item._boardH || renderer.imageSize2D) * 0.5;
-            if (item.x - hw < bMinX) bMinX = item.x - hw;
-            if (item.x + hw > bMaxX) bMaxX = item.x + hw;
-            if (item.y - hh < bMinY) bMinY = item.y - hh;
-            if (item.y + hh > bMaxY) bMaxY = item.y + hh;
+        if (currentMoodboardFrame) {
+            const margin = 64;
+            currentWorldWidth = currentMoodboardFrame.width + margin * 2;
+            currentWorldHeight = currentMoodboardFrame.height + margin * 2;
+            currentWorldDepth = 1000;
+            scaledItems = validItems.map(item => ({
+                ...item,
+                x: item.x + margin,
+                y: item.y + margin
+            }));
+            renderer.setBoardFrame({
+                ...currentMoodboardFrame,
+                x: margin,
+                y: margin
+            });
+        } else {
+            let bMinX = Infinity, bMaxX = -Infinity, bMinY = Infinity, bMaxY = -Infinity;
+            for (const item of validItems) {
+                const hw = (item._boardW || renderer.imageSize2D) * 0.5;
+                const hh = (item._boardH || renderer.imageSize2D) * 0.5;
+                if (item.x - hw < bMinX) bMinX = item.x - hw;
+                if (item.x + hw > bMaxX) bMaxX = item.x + hw;
+                if (item.y - hh < bMinY) bMinY = item.y - hh;
+                if (item.y + hh > bMaxY) bMaxY = item.y + hh;
+            }
+            const pad = 48;
+            currentWorldWidth = Math.max(200, (bMaxX - bMinX) + pad * 2);
+            currentWorldHeight = Math.max(200, (bMaxY - bMinY) + pad * 2);
+            currentWorldDepth = 1000;
+            scaledItems = validItems.map(item => ({
+                ...item,
+                x: item.x - bMinX + pad,
+                y: item.y - bMinY + pad
+            }));
+            renderer.setBoardFrame(null);
         }
-        const pad = 48;
-        currentWorldWidth = Math.max(200, (bMaxX - bMinX) + pad * 2);
-        currentWorldHeight = Math.max(200, (bMaxY - bMinY) + pad * 2);
-        currentWorldDepth = 1000;
-        scaledItems = validItems.map(item => ({
-            ...item,
-            x: item.x - bMinX + pad,
-            y: item.y - bMinY + pad
-        }));
     } else {
+        renderer.setBoardFrame(null);
         const MIN_SPACING = Math.max(105, renderer.imageSize2D * 1.32);
 
         let minX = Infinity, maxX = -Infinity;
@@ -4236,13 +4261,54 @@ function pickDiverseMix(pool, maxCount, seed) {
     return picked;
 }
 
-function applyMoodboardLayout(items) {
+function getMoodboardFormatSpec() {
+    const flipped = moodboardOrientation === 'flipped';
+    if (moodboardFormat === '16:9') {
+        const w = flipped ? 2160 : 3840;
+        const h = flipped ? 3840 : 2160;
+        return { id: '16:9', ratio: w / h, exportW: w, exportH: h, label: `${flipped ? '9:16' : '16:9'} · ${w}×${h}` };
+    }
+    if (moodboardFormat === 'a4') {
+        const w = flipped ? 3508 : 2480;
+        const h = flipped ? 2480 : 3508;
+        return { id: 'a4', ratio: w / h, exportW: w, exportH: h, label: `A4 ${flipped ? 'LANDSCAPE' : 'PORTRAIT'} · ${w}×${h}` };
+    }
+    if (moodboardFormat === '4:5') {
+        const w = flipped ? 2700 : 2160;
+        const h = flipped ? 2160 : 2700;
+        return { id: '4:5', ratio: w / h, exportW: w, exportH: h, label: `${flipped ? '5:4' : '4:5'} · ${w}×${h}` };
+    }
+    if (moodboardFormat === '1:1') {
+        return { id: '1:1', ratio: 1, exportW: 2400, exportH: 2400, label: '1:1 · 2400×2400' };
+    }
+    if (moodboardFormat === 'custom') {
+        const cw = Math.max(1, moodboardCustomW || 1920);
+        const ch = Math.max(1, moodboardCustomH || 1080);
+        const ratio = Math.max(0.25, Math.min(4.0, cw / ch));
+        let exportW, exportH;
+        const maxSide = Math.max(cw, ch);
+        if (maxSide >= 600) {
+            const capScale = maxSide > 4096 ? (4096 / maxSide) : 1;
+            exportW = Math.max(320, Math.round(cw * capScale));
+            exportH = Math.max(320, Math.round(ch * capScale));
+        } else {
+            // User entered ratio or mm (e.g. 210x297 or 3x2) -> render crisp 2800px long edge
+            if (ratio >= 1) {
+                exportW = 2800;
+                exportH = Math.max(400, Math.round(2800 / ratio));
+            } else {
+                exportH = 2800;
+                exportW = Math.max(400, Math.round(2800 * ratio));
+            }
+        }
+        return { id: 'custom', ratio, exportW, exportH, label: `CUSTOM · ${cw}×${ch}` };
+    }
+    return { id: 'auto', ratio: null, exportW: null, exportH: null, label: 'AUTO' };
+}
+
+function packMoodboardColumns(items, cols, layoutMode) {
     const n = items.length;
-    if (n === 0) return [];
-
-    const colW = 240;
     const gap = 16;
-
     const getAspect = (img) => {
         if (img.width > 0 && img.height > 0) {
             return Math.max(0.56, Math.min(1.85, img.width / img.height));
@@ -4250,73 +4316,150 @@ function applyMoodboardLayout(items) {
         return 1.0;
     };
 
-    const positioned = items.map(img => ({ ...img, _boardPreScaled: true }));
+    const boxes = new Array(n);
 
-    if (moodboardLayout === 'grid') {
-        const cols = Math.max(2, Math.min(8, Math.ceil(Math.sqrt(n * 1.35))));
+    if (layoutMode === 'grid') {
         const cell = 220;
         const step = cell + gap;
-        positioned.forEach((img, i) => {
+        const rows = Math.ceil(n / cols);
+        for (let i = 0; i < n; i++) {
             const c = i % cols;
             const r = Math.floor(i / cols);
-            img.x = c * step + cell * 0.5;
-            img.y = r * step + cell * 0.5;
-            img._boardW = cell;
-            img._boardH = cell;
-            img.x3 = c - (cols - 1) * 0.5;
-            img.y3 = r - Math.floor((n - 1) / cols) * 0.5;
-            img.z3 = 0;
-        });
-        return positioned;
+            boxes[i] = {
+                x: c * step + cell * 0.5,
+                y: r * step + cell * 0.5,
+                w: cell,
+                h: cell,
+                x3: c - (cols - 1) * 0.5,
+                y3: r - (rows - 1) * 0.5,
+                z3: 0
+            };
+        }
+        return {
+            boxes,
+            contentW: cols * cell + Math.max(0, cols - 1) * gap,
+            contentH: rows * cell + Math.max(0, rows - 1) * gap
+        };
     }
 
-    // Masonry or Editorial Hero Board
-    const isHero = moodboardLayout === 'hero' && n >= 4;
-    const minCols = isHero ? 3 : 2;
-    const cols = Math.max(minCols, Math.min(7, Math.round(Math.sqrt(n * (isHero ? 1.25 : 1.45)))));
-    const colHeights = new Array(cols).fill(0);
+    // Masonry or Editorial Hero
+    const colW = 240;
     const colStep = colW + gap;
+    const isHero = layoutMode === 'hero' && n >= 4 && cols >= 3;
+    const colHeights = new Array(cols).fill(0);
 
     let startIndex = 0;
     if (isHero) {
-        const hero = positioned[0];
         const heroW = colW * 2 + gap;
-        const heroAr = getAspect(hero);
+        const heroAr = getAspect(items[0]);
         const heroH = Math.round(Math.max(colW * 1.2, Math.min(colW * 2.15, heroW / heroAr)));
-        hero.x = heroW * 0.5;
-        hero.y = heroH * 0.5;
-        hero._boardW = heroW;
-        hero._boardH = heroH;
-        hero.x3 = 0;
-        hero.y3 = 0;
-        hero.z3 = 1.5;
+        boxes[0] = { x: heroW * 0.5, y: heroH * 0.5, w: heroW, h: heroH, x3: 0, y3: 0, z3: 1.5 };
         colHeights[0] = heroH + gap;
         colHeights[1] = heroH + gap;
         startIndex = 1;
     }
 
     for (let i = startIndex; i < n; i++) {
-        const img = positioned[i];
-        // Pick shortest column so bottom silhouette stays balanced like a curated magazine board
         let bestCol = 0;
         for (let c = 1; c < cols; c++) {
             if (colHeights[c] < colHeights[bestCol]) bestCol = c;
         }
-        const ar = getAspect(img);
+        const ar = getAspect(items[i]);
         const h = Math.round(colW / ar);
-        img.x = bestCol * colStep + colW * 0.5;
-        img.y = colHeights[bestCol] + h * 0.5;
-        img._boardW = colW;
-        img._boardH = h;
+        const yCenter = colHeights[bestCol] + h * 0.5;
+        boxes[i] = {
+            x: bestCol * colStep + colW * 0.5,
+            y: yCenter,
+            w: colW,
+            h,
+            x3: bestCol - (cols - 1) * 0.5,
+            y3: (yCenter / colStep) - 2,
+            z3: (i % 3) * 0.35
+        };
         colHeights[bestCol] += h + gap;
-
-        // Clean 3D gallery wall fallback coordinates
-        img.x3 = bestCol - (cols - 1) * 0.5;
-        img.y3 = (img.y / colStep) - 2;
-        img.z3 = (i % 3) * 0.35;
     }
 
-    return positioned;
+    const contentW = cols * colW + Math.max(0, cols - 1) * gap;
+    const contentH = Math.max(colW, Math.max(...colHeights) - gap);
+    return { boxes, contentW, contentH };
+}
+
+function applyMoodboardLayout(items) {
+    const n = items.length;
+    if (n === 0) {
+        currentMoodboardFrame = null;
+        return [];
+    }
+
+    const spec = getMoodboardFormatSpec();
+    const isHero = moodboardLayout === 'hero' && n >= 4;
+    const minCols = isHero ? 3 : Math.min(2, n);
+    const maxCols = Math.max(minCols, Math.min(10, n));
+
+    let chosenPack;
+    if (spec.ratio) {
+        // Choose the column count whose packed composition naturally best matches the target format ratio!
+        let bestErr = Infinity;
+        for (let cols = minCols; cols <= maxCols; cols++) {
+            const pack = packMoodboardColumns(items, cols, moodboardLayout);
+            const r = pack.contentW / Math.max(1, pack.contentH);
+            const err = Math.abs(Math.log(r / spec.ratio));
+            if (err < bestErr) {
+                bestErr = err;
+                chosenPack = pack;
+            }
+        }
+    } else {
+        const defaultCols = moodboardLayout === 'grid'
+            ? Math.max(2, Math.min(8, Math.ceil(Math.sqrt(n * 1.35))))
+            : Math.max(minCols, Math.min(7, Math.round(Math.sqrt(n * (isHero ? 1.25 : 1.45)))));
+        chosenPack = packMoodboardColumns(items, Math.min(maxCols, defaultCols), moodboardLayout);
+    }
+
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (spec.ratio) {
+        const pad = Math.round(Math.max(chosenPack.contentW, chosenPack.contentH) * 0.045);
+        const needW = chosenPack.contentW + pad * 2;
+        const needH = chosenPack.contentH + pad * 2;
+        let boardW, boardH;
+        if (needW / needH < spec.ratio) {
+            boardH = needH;
+            boardW = Math.round(boardH * spec.ratio);
+        } else {
+            boardW = needW;
+            boardH = Math.round(boardW / spec.ratio);
+        }
+        offsetX = (boardW - chosenPack.contentW) * 0.5;
+        offsetY = (boardH - chosenPack.contentH) * 0.5;
+        currentMoodboardFrame = {
+            x: 0,
+            y: 0,
+            width: boardW,
+            height: boardH,
+            exportW: spec.exportW,
+            exportH: spec.exportH,
+            label: `${spec.label} · ${n} IMG`
+        };
+    } else {
+        currentMoodboardFrame = null;
+    }
+
+    return items.map((img, i) => {
+        const b = chosenPack.boxes[i];
+        return {
+            ...img,
+            _boardPreScaled: true,
+            x: b.x + offsetX,
+            y: b.y + offsetY,
+            _boardW: b.w,
+            _boardH: b.h,
+            x3: b.x3,
+            y3: b.y3,
+            z3: b.z3
+        };
+    });
 }
 
 function updateMoodboardUi() {
@@ -4326,9 +4469,27 @@ function updateMoodboardUi() {
     ['masonry', 'hero', 'grid'].forEach(lay => {
         document.getElementById(`mb-lay-${lay}`)?.classList.toggle('active', moodboardLayout === lay);
     });
+    ['auto', '16:9', 'a4', '4:5', '1:1', 'custom'].forEach(fmt => {
+        document.getElementById(`mb-fmt-${fmt.replace(':', '-')}`)?.classList.toggle('active', moodboardFormat === fmt);
+    });
     ['hybrid', 'semantic', 'visual'].forEach(eng => {
         document.getElementById(`mb-engine-${eng}`)?.classList.toggle('active', similarityEngine === eng);
     });
+
+    const customRow = document.getElementById('mb-custom-format-row');
+    if (customRow) customRow.style.display = moodboardFormat === 'custom' ? 'flex' : 'none';
+    const cwInput = document.getElementById('mb-custom-w');
+    const chInput = document.getElementById('mb-custom-h');
+    if (cwInput && document.activeElement !== cwInput) cwInput.value = String(moodboardCustomW);
+    if (chInput && document.activeElement !== chInput) chInput.value = String(moodboardCustomH);
+
+    const flipBtn = document.getElementById('mb-flip-btn');
+    if (flipBtn) {
+        const canFlip = moodboardFormat !== 'auto' && moodboardFormat !== '1:1';
+        flipBtn.style.display = canFlip ? 'inline-block' : 'none';
+        const spec = getMoodboardFormatSpec();
+        flipBtn.textContent = spec.ratio && spec.ratio < 1 ? '↕ PORTRAIT' : '↔ LANDSCAPE';
+    }
 
     const engRow = document.getElementById('mb-engine-row');
     if (engRow) engRow.style.display = moodboardSource === 'similar' ? '' : 'none';
@@ -4362,6 +4523,47 @@ function updateMoodboardUi() {
             anchorEl.textContent = anchor ? `Anchor: ${anchor.name}` : 'Right-click any image → Build Moodboard';
         }
     }
+}
+
+async function setMoodboardFormat(fmt) {
+    moodboardFormat = fmt;
+    moodboardOrientation = 'default';
+    localStorage.setItem('moodboardFormat', fmt);
+    localStorage.setItem('moodboardOrientation', 'default');
+    updateMoodboardUi();
+    if (currentSort === 'moodboard') await buildMoodboard();
+}
+
+async function flipMoodboardOrientation() {
+    if (moodboardFormat === 'custom') {
+        const tmp = moodboardCustomW;
+        moodboardCustomW = moodboardCustomH;
+        moodboardCustomH = tmp;
+        localStorage.setItem('moodboardCustomW', String(moodboardCustomW));
+        localStorage.setItem('moodboardCustomH', String(moodboardCustomH));
+    } else {
+        moodboardOrientation = moodboardOrientation === 'flipped' ? 'default' : 'flipped';
+        localStorage.setItem('moodboardOrientation', moodboardOrientation);
+    }
+    updateMoodboardUi();
+    if (currentSort === 'moodboard') await buildMoodboard();
+}
+
+async function applyCustomMoodboardFormat() {
+    const cw = parseInt(document.getElementById('mb-custom-w')?.value || '1920', 10);
+    const ch = parseInt(document.getElementById('mb-custom-h')?.value || '1080', 10);
+    if (!Number.isFinite(cw) || !Number.isFinite(ch) || cw < 1 || ch < 1) {
+        showToast('Enter valid Width and Height');
+        return;
+    }
+    moodboardCustomW = Math.min(20000, cw);
+    moodboardCustomH = Math.min(20000, ch);
+    moodboardFormat = 'custom';
+    localStorage.setItem('moodboardCustomW', String(moodboardCustomW));
+    localStorage.setItem('moodboardCustomH', String(moodboardCustomH));
+    localStorage.setItem('moodboardFormat', 'custom');
+    updateMoodboardUi();
+    if (currentSort === 'moodboard') await buildMoodboard();
 }
 
 async function setMoodboardSource(source) {
@@ -4571,15 +4773,61 @@ function saveMoodboardAsCollection() {
 async function exportMoodboardPng() {
     if (!isElectron || !currentVisibleImages || currentVisibleImages.length === 0) return;
     const paths = currentVisibleImages.map(i => i.path);
-    const title = `MOODBOARD · ${moodboardSource.toUpperCase()} (${paths.length})`;
-    showToast(`Rendering ${paths.length}-image Moodboard PNG...`);
+    const spec = getMoodboardFormatSpec();
+    const title = `MOODBOARD · ${moodboardSource.toUpperCase()} · ${spec.label}`;
+
+    // Build exact 1:1 normalized artboard layout so exported PNG matches the canvas format & arrangement!
+    let boardLayout = null;
+    if (currentVisibleImages.every(i => i._boardW > 0 && i._boardH > 0)) {
+        let frameX, frameY, frameW, frameH, outW, outH;
+        if (currentMoodboardFrame && renderer && renderer.boardFrame) {
+            frameX = renderer.boardFrame.x;
+            frameY = renderer.boardFrame.y;
+            frameW = renderer.boardFrame.width;
+            frameH = renderer.boardFrame.height;
+            outW = currentMoodboardFrame.exportW;
+            outH = currentMoodboardFrame.exportH;
+        } else {
+            let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+            for (const it of currentVisibleImages) {
+                minX = Math.min(minX, it.x - it._boardW * 0.5);
+                maxX = Math.max(maxX, it.x + it._boardW * 0.5);
+                minY = Math.min(minY, it.y - it._boardH * 0.5);
+                maxY = Math.max(maxY, it.y + it._boardH * 0.5);
+            }
+            const pad = Math.round(Math.max(maxX - minX, maxY - minY) * 0.04);
+            frameX = minX - pad;
+            frameY = minY - pad;
+            frameW = Math.max(100, (maxX - minX) + pad * 2);
+            frameH = Math.max(100, (maxY - minY) + pad * 2);
+            const ar = frameW / frameH;
+            if (ar >= 1) { outW = 3000; outH = Math.max(600, Math.round(3000 / ar)); }
+            else { outH = 3000; outW = Math.max(600, Math.round(3000 * ar)); }
+        }
+
+        boardLayout = {
+            width: outW,
+            height: outH,
+            formatLabel: spec.label,
+            items: currentVisibleImages.map(it => ({
+                path: it.path,
+                x: (it.x - it._boardW * 0.5 - frameX) / frameW,
+                y: (it.y - it._boardH * 0.5 - frameY) / frameH,
+                w: it._boardW / frameW,
+                h: it._boardH / frameH
+            }))
+        };
+    }
+
+    showToast(`Rendering ${paths.length}-image Moodboard PNG (${boardLayout ? `${boardLayout.width}×${boardLayout.height}` : spec.label})...`);
     const res = await window.electronAPI.exportContactSheet({
         filePaths: paths,
         title,
-        columns: Math.min(7, Math.max(2, Math.ceil(Math.sqrt(paths.length * 1.35))))
+        columns: Math.min(7, Math.max(2, Math.ceil(Math.sqrt(paths.length * 1.35)))),
+        boardLayout
     });
     if (res && res.success) {
-        showToast(`Saved Moodboard PNG (${res.count} images)`);
+        showToast(`Saved Moodboard PNG (${res.count} images · ${res.width}×${res.height})`);
     } else if (res && !res.canceled) {
         showToast(res.error || 'Moodboard export failed');
     }
@@ -6321,6 +6569,15 @@ function closeStartPopup(openSelectionIfEmpty = true) {
             }, 110);
         });
     }
+
+    ['mb-custom-w', 'mb-custom-h'].forEach(id => {
+        const inp = document.getElementById(id);
+        if (!inp) return;
+        inp.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') applyCustomMoodboardFormat();
+        });
+        inp.addEventListener('change', () => applyCustomMoodboardFormat());
+    });
 
     updateMoodboardUi();
 

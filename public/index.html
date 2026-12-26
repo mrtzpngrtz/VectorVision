@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>VectorVision</title>
     <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/style.css?v=5">
+    <link rel="stylesheet" href="css/style.css?v=6">
 </head>
 <body>
     <div id="app">
@@ -84,6 +84,26 @@
                                         <button onclick="setMoodboardLayout('hero')" id="mb-lay-hero" class="seg-btn" title="Large hero anchor + masonry companions">Hero</button>
                                         <button onclick="setMoodboardLayout('grid')" id="mb-lay-grid" class="seg-btn" title="Tight Swiss contact-sheet grid">Grid</button>
                                     </div>
+                                </div>
+
+                                <div class="mode-info-header">
+                                    <span class="micro-label">FORMAT</span>
+                                    <button id="mb-flip-btn" onclick="flipMoodboardOrientation()" class="text-action-btn" style="display:none;" title="Flip Portrait / Landscape orientation">↔ LANDSCAPE</button>
+                                </div>
+                                <div class="radio-group-grid tri-grid">
+                                    <button onclick="setMoodboardFormat('auto')" id="mb-fmt-auto" class="radio-btn active" title="Natural auto-sized layout">Auto</button>
+                                    <button onclick="setMoodboardFormat('16:9')" id="mb-fmt-16-9" class="radio-btn" title="Widescreen 16:9 presentation (3840×2160)">16:9</button>
+                                    <button onclick="setMoodboardFormat('a4')" id="mb-fmt-a4" class="radio-btn" title="DIN A4 print sheet (2480×3508 @ 300 DPI)">A4</button>
+                                    <button onclick="setMoodboardFormat('4:5')" id="mb-fmt-4-5" class="radio-btn" title="Editorial 4:5 portrait (2160×2700)">4:5</button>
+                                    <button onclick="setMoodboardFormat('1:1')" id="mb-fmt-1-1" class="radio-btn" title="Square poster board (2400×2400)">1:1</button>
+                                    <button onclick="setMoodboardFormat('custom')" id="mb-fmt-custom" class="radio-btn" title="Custom Width × Height in px or ratio">Custom</button>
+                                </div>
+
+                                <div id="mb-custom-format-row" class="custom-dim-row" style="display:none;">
+                                    <input type="number" id="mb-custom-w" min="1" max="20000" value="1920" placeholder="W" title="Custom width (px or ratio)">
+                                    <span class="custom-dim-x">×</span>
+                                    <input type="number" id="mb-custom-h" min="1" max="20000" value="1080" placeholder="H" title="Custom height (px or ratio)">
+                                    <button onclick="applyCustomMoodboardFormat()" class="secondary-btn compact" style="flex:0 0 auto; padding:0 9px;" title="Apply custom format">OK</button>
                                 </div>
 
                                 <div id="mb-engine-row" class="mode-info-row">
